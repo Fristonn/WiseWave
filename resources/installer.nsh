@@ -1,7 +1,7 @@
-!macro customInit
-  nsExec::ExecToLog 'cmd /C taskkill /F /IM WiseWave.exe /T >NUL 2>&1'
-  Sleep 1000
-!macroend
+BrandingText "WiseWave"
+SetFont "Segoe UI" 9
+ShowInstDetails hide
+DetailsButtonText "Details"
 
 !macro customInstall
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2
