@@ -1,13 +1,16 @@
 import { createRoot } from "react-dom/client";
-import { useEffect, useState } from "react";
-import { MiniPlayer } from "./modules/player/mini/MiniPlayer";
-import { Player } from "./modules/player/Player";
+import { lazy, Suspense, useEffect, useState } from "react";
 import splashLogo from "../../resources/splash.svg";
 import staticLogo from "../../resources/images/icon.png";
 import { applyZoom, readZoom, setZoom, stepZoom, syncZoom } from "./shared/zoom";
 import { SnackbarProvider } from "./shared/ui/Snackbar";
 import { AccountImportNotifications } from "./modules/accounts/shared/ImportProgress";
 import "./ui/index.css";
+
+const Player = lazy(() => import("./modules/player/Player").then((module) => ({ default: module.Player })));
+const MiniPlayer = lazy(() => import("./modules/player/mini/MiniPlayer").then((module) => ({ default: module.MiniPlayer })));
+const surface = new URLSearchParams(window.location.search).get("view");
+document.documentElement.dataset.surface = surface || "main";
 
 const syncVisualVisibility = () => {
   document.documentElement.dataset.visualsHidden = String(document.hidden);
@@ -76,11 +79,11 @@ function App() {
     return () => { window.clearTimeout(exit); window.clearTimeout(done); };
   }, [reducedMotion, fontsReady]);
 
-  return <><div className={`app-content ${splash !== "visible" ? "app-content-visible" : ""}`} inert={splash !== "done"}><Player /></div>{splash !== "done" && <div className={`splash ${splash === "exiting" ? "splash-exiting" : ""}`} role="status" aria-label="Opening WiseWave"><img src={reducedMotion ? staticLogo : splashLogo} alt="" /></div>}</>;
+  return <><div className={`app-content ${splash !== "visible" ? "app-content-visible" : ""}`} inert={splash !== "done"}><Suspense fallback={null}><Player /></Suspense></div>{splash !== "done" && <div className={`splash ${splash === "exiting" ? "splash-exiting" : ""}`} role="status" aria-label="Opening WiseWave"><img src={reducedMotion ? staticLogo : splashLogo} alt="" /></div>}</>;
 }
 
 window.addEventListener("contextmenu", (event) => {
   event.preventDefault();
 });
 
-createRoot(document.getElementById("root")!).render(<SnackbarProvider>{new URLSearchParams(window.location.search).get("view") === "mini" ? <MiniPlayer /> : <><AccountImportNotifications /><App /></>}</SnackbarProvider>);
+createRoot(document.getElementById("root")!).render(<SnackbarProvider>{surface === "mini" ? <Suspense fallback={null}><MiniPlayer /></Suspense> : <><AccountImportNotifications /><App /></>}</SnackbarProvider>);
