@@ -21,19 +21,22 @@ type TrayState struct {
 }
 
 type TrayControl struct {
-	mu                 sync.RWMutex
-	startupMu          sync.Mutex
-	state              TrayState
-	window             *mygo.Window
-	tray               *mygo.Tray
-	mini               *MiniWindow
-	updates            *installerUpdates
-	quitting           atomic.Bool
-	minimizeToTray     atomic.Bool
-	miniWhenMinimized  atomic.Bool
-	autoMini           atomic.Bool
-	playerFullscreen   bool
-	previousFullscreen bool
+	mu                  sync.RWMutex
+	startupMu           sync.Mutex
+	windowPreferencesMu sync.Mutex
+	state               TrayState
+	window              *mygo.Window
+	tray                *mygo.Tray
+	mini                *MiniWindow
+	island              *IslandWindow
+	updates             *installerUpdates
+	quitting            atomic.Bool
+	minimizeToTray      atomic.Bool
+	miniWhenMinimized   atomic.Bool
+	islandDisabled      atomic.Bool
+	autoMini            atomic.Bool
+	playerFullscreen    bool
+	previousFullscreen  bool
 }
 
 func (tray *TrayControl) SetWindowPreferences(minimizeToTray, miniWhenMinimized bool) {
@@ -178,6 +181,9 @@ func (tray *TrayControl) Action(action string) error {
 		if tray.window == nil {
 			return errors.New("Window unavailable")
 		}
+		if tray.island != nil {
+			tray.island.Close()
+		}
 		if tray.window.IsMinimized() {
 			tray.window.Restore()
 		}
@@ -196,6 +202,9 @@ func (tray *TrayControl) Action(action string) error {
 			return errors.New("Mini player unavailable")
 		}
 		tray.autoMini.Store(false)
+		if tray.island != nil {
+			tray.island.Close()
+		}
 		tray.mini.Open()
 		return nil
 	case "toggle", "next", "mute", "acknowledgement":

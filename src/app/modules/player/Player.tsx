@@ -2,7 +2,7 @@ import { WindowCaption } from "./shared/WindowCaption";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, LockKeyhole, LockKeyholeOpen, PanelRight, Play } from "lucide-react";
 import { HomeIcon } from "../../shared/ui/icons";
-import { MiniWindow, Music, TrayControl, events, type CatalogAlbum, type CatalogArtist, type CatalogPlaylist, type Track } from "../../mygo";
+import { IslandWindow, MiniWindow, Music, TrayControl, events, type CatalogAlbum, type CatalogArtist, type CatalogPlaylist, type Track } from "../../mygo";
 import { IconButton } from "../../shared/ui/IconButton";
 import { Tooltip } from "../../shared/ui/Tooltip";
 import { Connection } from "../connection/Connection";
@@ -224,39 +224,52 @@ export function Player() {
     if (action === "acknowledgement") setWelcomeOpen(true);
   }), []);
   const [miniOpen, setMiniOpen] = useState(false);
+  const [islandOpen, setIslandOpen] = useState(false);
   const miniChannel = useRef<BroadcastChannel | null>(null);
   const miniArtist = useRef<(track: Track) => void>(() => {});
   miniArtist.current = (artist) => { navigate({ view: "artist", artist }); void TrayControl.action("open").catch(() => music.setError("couldn't open the player")); };
-  const miniActions = useRef({ previous: () => {}, next: () => {}, toggle: () => {}, mute: () => {}, seek: (_value: number) => {}, volume: (_value: number) => {}, like: () => {} });
-  miniActions.current = { previous: music.previous, next: music.next, toggle: music.toggle, mute: music.toggleMute, seek: music.seek, volume: music.changeVolume, like: () => {
+  const miniActions = useRef({ previous: () => {}, next: () => {}, toggle: () => {}, shuffle: () => {}, repeat: () => {}, mute: () => {}, seek: (_value: number) => {}, volume: (_value: number) => {}, like: () => {} });
+  miniActions.current = { previous: music.previous, next: music.next, toggle: music.toggle, shuffle: music.shuffle, repeat: music.cycleRepeat, mute: music.toggleMute, seek: music.seek, volume: music.changeVolume, like: () => {
     if (music.track) library.toggleLike(music.track, (notice) => miniChannel.current?.postMessage({ type: "library-added", notice }));
   } };
   const isLiked = Boolean(music.track && library.liked.some((item) => item.id === music.track?.id));
-  const miniState: MiniState = { track: music.track, playing: music.playing, position: music.position, duration: music.duration, volume: music.volume, muted: music.muted, hasPrevious: Boolean(music.track), hasNext: Boolean(music.track && (music.queue.length || music.upNext.length || music.repeatMode === "queue" || music.autoplay)), liked: isLiked };
+  const miniState: MiniState = { track: music.track, playing: music.playing, position: music.position, duration: music.duration, volume: music.volume, muted: music.muted, hasPrevious: Boolean(music.track), hasNext: Boolean(music.track && (music.queue.length || music.upNext.length || music.repeatMode === "queue" || music.autoplay)), canShuffle: !music.trackLoading && (music.queue.length > 1 || music.upNext.length > 1), liked: isLiked };
   const stateRef = useRef(miniState);
   stateRef.current = miniState;
+  const islandReducedMotion = document.documentElement.dataset.motion === "reduce";
   useEffect(() => {
+    let active = true;
     const bus = new BroadcastChannel("wisewave-mini");
     miniChannel.current = bus;
+    const playbackAction = (message: { action: string; trackId?: string; value?: number }) => {
+      if (message.trackId !== stateRef.current.track?.id) return;
+      const actions = miniActions.current;
+      if (message.action === "previous") actions.previous();
+      else if (message.action === "next") actions.next();
+      else if (message.action === "toggle") actions.toggle();
+      else if (message.action === "shuffle" && stateRef.current.canShuffle) actions.shuffle();
+      else if (message.action === "repeat") actions.repeat();
+      else if (message.action === "mute") actions.mute();
+      else if (message.action === "like") actions.like();
+      else if (message.action === "seek" && typeof message.value === "number" && Number.isFinite(message.value)) actions.seek(Math.max(0, Math.min(message.value, stateRef.current.duration)));
+      else if (message.action === "volume" && typeof message.value === "number" && Number.isFinite(message.value)) actions.volume(Math.max(0, Math.min(message.value, 100)));
+    };
+    const stopIslandVisibility = events.islandVisibilityChanged.on(setIslandOpen);
+    const stopIslandActions = events.islandAction.on(playbackAction);
+    void IslandWindow.isOpen().then((open) => { if (active) setIslandOpen(open); }).catch(() => {});
     bus.onmessage = (event) => {
       const message = event.data;
       if (message?.type === "request") { setMiniOpen(true); bus.postMessage({ type: "state", state: stateRef.current }); }
       else if (message?.type === "closed") setMiniOpen(false);
       else if (message?.type === "artist" && message.track?.id === stateRef.current.track?.id && typeof message.track.artist === "string") miniArtist.current(message.track);
-      else if (message?.type === "action" && message.trackId === stateRef.current.track?.id) {
-        const actions = miniActions.current;
-        if (message.action === "previous") actions.previous();
-        else if (message.action === "next") actions.next();
-        else if (message.action === "toggle") actions.toggle();
-        else if (message.action === "mute") actions.mute();
-        else if (message.action === "like") actions.like();
-        else if (message.action === "seek" && typeof message.value === "number" && Number.isFinite(message.value)) actions.seek(Math.max(0, Math.min(message.value, stateRef.current.duration)));
-        else if (message.action === "volume" && typeof message.value === "number" && Number.isFinite(message.value)) actions.volume(Math.max(0, Math.min(message.value, 100)));
-      }
+      else if (message?.type === "action") playbackAction(message);
     };
-    return () => { bus.close(); miniChannel.current = null; };
+    return () => { active = false; stopIslandVisibility(); stopIslandActions(); bus.close(); miniChannel.current = null; };
   }, []);
-  useEffect(() => { if (miniOpen) miniChannel.current?.postMessage({ type: "state", state: miniState }); }, [miniOpen, music.track, music.playing, music.position, music.duration, music.volume, music.muted, music.queue.length, music.upNext.length, music.repeatMode, music.autoplay, isLiked]);
+  useEffect(() => {
+    if (miniOpen) miniChannel.current?.postMessage({ type: "state", state: miniState });
+    if (islandOpen) void IslandWindow.update({ ...miniState, repeatMode: music.repeatMode, loading: music.trackLoading, buffering: music.buffering, reducedMotion: islandReducedMotion }).catch(() => music.setError("couldn't update the island"));
+  }, [miniOpen, islandOpen, music.track, music.trackLoading, music.buffering, music.playing, music.position, music.duration, music.volume, music.muted, music.queue.length, music.upNext.length, music.repeatMode, music.autoplay, isLiked, islandReducedMotion]);
   const toggleMini = () => { void (miniOpen ? MiniWindow.close() : MiniWindow.open()).then(() => setMiniOpen(!miniOpen)).catch(() => music.setError("couldn't open the mini player")); };
   useEffect(() => {
     const releasePointerFocus = () => {

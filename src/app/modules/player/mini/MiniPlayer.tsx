@@ -18,6 +18,7 @@ export type MiniState = {
   muted: boolean;
   hasPrevious: boolean;
   hasNext: boolean;
+  canShuffle: boolean;
   liked: boolean;
 };
 
@@ -30,6 +31,7 @@ const empty: MiniState = {
   muted: false,
   hasPrevious: false,
   hasNext: false,
+  canShuffle: false,
   liked: false,
 };
 

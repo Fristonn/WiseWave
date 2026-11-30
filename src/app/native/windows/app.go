@@ -31,7 +31,9 @@ func Run(icon []byte) {
 		return engine.Tokens(ctx, videoID, visitor)
 	})
 	mini := &MiniWindow{}
-	trayControl := &TrayControl{mini: mini, updates: &installerUpdates{}}
+	island := &IslandWindow{}
+	trayControl := &TrayControl{mini: mini, island: island, updates: &installerUpdates{}}
+	trayControl.islandDisabled.Store(islandDisabledPreference())
 	caption := &CaptionControls{}
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 		trayControl.quitting.Store(true)
@@ -52,7 +54,7 @@ func Run(icon []byte) {
 	spotifyLogin := spotify.NewSpotifyLogin(spotifyAccount)
 	youtubeAccount := player.NewYouTubeAccount(music)
 	youtubeLogin := youtube.NewYouTubeLogin(youtubeAccount)
-	mygo.Bind(music, playback, trayControl, caption, mini, discord, mediaSession, spotifyAccount, spotifyLogin, youtubeAccount, youtubeLogin, &system.Clipboard{})
+	mygo.Bind(music, playback, trayControl, caption, mini, island, discord, mediaSession, spotifyAccount, spotifyLogin, youtubeAccount, youtubeLogin, &system.Clipboard{})
 	if err := mygo.Protocol.Handle("audio", player.Audio{Music: music}); err != nil {
 		log.Fatal(err)
 	}
@@ -121,20 +123,37 @@ func Run(icon []byte) {
 			})
 		}
 		window.OnMinimize(func() {
-			if trayControl.miniWhenMinimized.Load() && !mini.isOpen() {
+			if trayControl.quitting.Load() {
+				return
+			}
+			if trayControl.miniWhenMinimized.Load() {
+				island.close()
 				trayControl.autoMini.Store(true)
 				mini.Open()
+			} else {
+				mini.Close()
+				trayControl.autoMini.Store(false)
+				if !trayControl.islandDisabled.Load() {
+					island.open(window)
+				}
 			}
 		})
 		window.OnRestore(func() {
+			island.close()
 			if trayControl.autoMini.Swap(false) {
 				mini.Close()
 			}
 		})
+		window.OnShow(island.close)
 		window.OnClose(func(event *mygo.CloseEvent) {
 			if !trayControl.quitting.Load() && trayControl.tray != nil && trayControl.minimizeToTray.Load() {
 				event.PreventDefault()
 				window.Hide()
+				mini.Close()
+				trayControl.autoMini.Store(false)
+				if !trayControl.islandDisabled.Load() {
+					island.open(window)
+				}
 			} else if !trayControl.quitting.Load() {
 				trayControl.quitting.Store(true)
 				mygo.App.Quit()

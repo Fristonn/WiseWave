@@ -13,6 +13,7 @@ import appIcon from "../../../../resources/images/icon.png";
 import lyricsLicense from "../../../../resources/licenses/accompanist-lyrics-license.txt?raw";
 import lyricsNotice from "../../../../resources/licenses/accompanist-lyrics-notice.txt?raw";
 import loadingLicense from "../../../../resources/licenses/loading-ui-license.txt?raw";
+import grabCursorNotice from "../../../../resources/licenses/chromium-grab-cursor-notice.txt?raw";
 import reactLicense from "../../../../node_modules/react/LICENSE?raw";
 import reactDomLicense from "../../../../node_modules/react-dom/LICENSE?raw";
 import lucideLicense from "../../../../node_modules/lucide-react/LICENSE?raw";
@@ -90,6 +91,7 @@ const DEFAULT_SETTINGS = {
   art: false,
   motion: false,
   tray: true,
+  island: true,
   mini: false,
   startup: "No",
   norm: false,
@@ -171,7 +173,8 @@ const SETTINGS_SECTIONS: Record<string, SettingSectionDef> = {
         h: "Window",
         r: [
           { k: "tray", l: "Minimize to tray", d: "Keep music playing when you close the window.", t: "tog" },
-          { k: "mini", l: "Show mini player when minimized", t: "tog" },
+          { k: "island", l: "Island", d: "Show the island when minimized or closed to tray.", t: "tog" },
+          { k: "mini", l: "Use mini player instead of island when minimized", t: "tog" },
           { k: "startup", l: "Open WiseWave automatically after you log in", o: ["Minimized", "Yes", "No"], t: "dd" },
         ],
       },
@@ -299,6 +302,7 @@ const LICENSES = [
   { name: "MyGo Runtime", license: "MIT", text: mygoLicense },
   { name: "Accompanist Lyrics UI", license: "Apache 2.0", text: `${lyricsNotice}\n\n${lyricsLicense}` },
   { name: "loading ui", license: "MIT", text: loadingLicense },
+  { name: "Chromium grab cursor", license: "MPL-1.1 / GPL-2.0-or-later / LGPL-2.1-or-later", text: grabCursorNotice },
   { name: "go-aac", license: "LGPL-2.1-or-later", text: goAACLicense },
   { name: "go-audio-stream", license: "MIT", text: goAudioStreamLicense },
   { name: "go-m4a", license: "MIT", text: goM4ALicense },

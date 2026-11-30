@@ -120,6 +120,35 @@ export interface DownloadResult {
   has_ttml_syllable: boolean;
 }
 
+export interface IslandCommand {
+  action: string;
+  value: number;
+  trackId: string;
+}
+
+export interface IslandState {
+  track: IslandTrack | null;
+  playing: boolean;
+  position: number;
+  duration: number;
+  volume: number;
+  muted: boolean;
+  hasPrevious: boolean;
+  hasNext: boolean;
+  repeatMode: string;
+  liked: boolean;
+  loading: boolean;
+  buffering: boolean;
+  reducedMotion: boolean;
+}
+
+export interface IslandTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album_art_url: string;
+}
+
 export type ItemKind = string;
 
 export interface Line {
@@ -547,6 +576,9 @@ export const TrayControl = {
   checkForUpdates(): Promise<void> {
     return call("TrayControl.CheckForUpdates");
   },
+  setIslandEnabled(enabled: boolean): Promise<void> {
+    return call("TrayControl.SetIslandEnabled", enabled);
+  },
   setPlayerFullscreen(enabled: boolean): Promise<void> {
     return call("TrayControl.SetPlayerFullscreen", enabled);
   },
@@ -591,6 +623,18 @@ export const MiniWindow = {
   },
   open(): Promise<void> {
     return call("MiniWindow.Open");
+  },
+} as const;
+
+export const IslandWindow = {
+  close(): Promise<void> {
+    return call("IslandWindow.Close");
+  },
+  isOpen(): Promise<boolean> {
+    return call("IslandWindow.IsOpen");
+  },
+  update(state: IslandState): Promise<void> {
+    return call("IslandWindow.Update", state);
   },
 } as const;
 
@@ -728,6 +772,8 @@ export const events = {
   mediaAction: event<string>("media-action"),
   captionPointerChanged: event<string>("caption-pointer-changed"),
   captionMaximizedChanged: event<boolean>("caption-maximized-changed"),
+  islandVisibilityChanged: event<boolean>("island-visibility-changed"),
+  islandAction: event<IslandCommand>("island-action"),
   trayAction: event<string>("tray-action"),
   playerFullscreenChanged: event<boolean>("player-fullscreen-changed"),
 } as const;

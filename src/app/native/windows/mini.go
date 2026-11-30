@@ -10,12 +10,6 @@ type MiniWindow struct {
 	window *mygo.Window
 }
 
-func (m *MiniWindow) isOpen() bool {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return m.window != nil && !m.window.IsDestroyed() && m.window.IsVisible()
-}
-
 func (m *MiniWindow) Open() {
 	m.mu.Lock()
 	defer m.mu.Unlock()

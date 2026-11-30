@@ -914,6 +914,10 @@ export function useMusic() {
   }, [playbackSettings.tray, playbackSettings.mini]);
 
   useEffect(() => {
+    void TrayControl.setIslandEnabled(playbackSettings.island !== false).catch(() => setError("couldn't save your island setting"));
+  }, [playbackSettings.island]);
+
+  useEffect(() => {
     void Playback.setNormalize(playbackSettings.norm === true).catch(() => setError("couldn't update volume normalization"));
   }, [playbackSettings.norm]);
 
