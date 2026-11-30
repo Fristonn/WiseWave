@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "mygo dev",
-    "dev:web": "vite",
+    "dev:web": "vite --host 127.0.0.1",
     "build:web": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit"
   },

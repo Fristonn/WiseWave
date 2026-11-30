@@ -8,7 +8,7 @@ export default defineConfig({
   identifier: "com.wisewave.app",
   version: appVersion,
   icon: "resources/images/icon.png",
-  devUrl: "http://localhost:5173",
+  devUrl: "http://127.0.0.1:5173",
   devCommand: "npm run dev:web",
   buildCommand: "npm run build:web",
   frontendDist: "dist",
