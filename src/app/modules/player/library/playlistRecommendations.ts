@@ -1,0 +1,97 @@
+import type { Track } from "../../../mygo";
+import { loadRelatedTracks } from "../shared/relatedTracks";
+
+export type RecommendationBucket = { seed: string; tracks: Track[] };
+
+function normalized(value: string): string {
+  return value.normalize("NFKC").toLocaleLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+}
+
+function artistKey(track: Track): string {
+  return track.artist_id || normalized(track.artist.replace(/\s*-\s*Topic$/i, ""));
+}
+
+function songKey(track: Track): string {
+  const title = normalized(track.title.replace(/\s*[([]\s*(?:official (?:music )?(?:video|audio)|lyrics?(?: video)?)\s*[)\]]/gi, ""));
+  const artist = normalized(track.artist.replace(/\s*-\s*Topic$/i, ""));
+  return title && artist ? `${title}\u0000${artist}` : "";
+}
+
+export function recommendationSeeds(tracks: Track[], refresh: number): string {
+  const unique = new Map(tracks.filter((track) => /^[A-Za-z0-9_-]{11}$/.test(track.id)).map((track) => [track.id, track]));
+  const groups = new Map<string, Track[]>();
+  for (const track of unique.values()) {
+    const key = artistKey(track) || track.id;
+    groups.set(key, [...(groups.get(key) ?? []), track]);
+  }
+  const artists = [...groups.values()].sort((a, b) => b.length - a.length);
+  const seeds: string[] = [];
+  const counts = new Map<Track[], number>();
+  while (seeds.length < Math.min(5, unique.size)) {
+    const unrepresented = artists.find((items) => !counts.has(items));
+    const group = unrepresented ?? artists.filter((items) => (counts.get(items) ?? 0) < items.length)
+      .sort((a, b) => b.length / (1 + (counts.get(b) ?? 0)) - a.length / (1 + (counts.get(a) ?? 0)))[0];
+    if (!group) break;
+    const count = counts.get(group) ?? 0;
+    const offset = Math.floor(group.length / 2) + refresh;
+    const track = group[(offset + count) % group.length];
+    seeds.push(track.id);
+    counts.set(group, count + 1);
+  }
+  return seeds.join(",");
+}
+
+export async function loadRecommendationBuckets(seeds: string[], fresh: boolean): Promise<RecommendationBucket[]> {
+  const results = await Promise.allSettled(seeds.map(async (seed) => ({ seed, tracks: await loadRelatedTracks(seed, fresh) })));
+  return results.flatMap((result) => result.status === "fulfilled" && result.value.tracks.length ? [result.value] : []);
+}
+
+export function recommendedTracks(buckets: RecommendationBucket[], playlist: Track[], excluded: ReadonlySet<string>, limit: number): Track[] {
+  if (limit <= 0) return [];
+  const savedSongs = new Set(playlist.map(songKey).filter(Boolean));
+  for (const bucket of buckets) {
+    for (const track of bucket.tracks) {
+      if (excluded.has(track.id)) {
+        const identity = songKey(track);
+        if (identity) savedSongs.add(identity);
+      }
+    }
+  }
+  const artists = new Set(playlist.map(artistKey).filter(Boolean));
+  const candidates = new Map<string, { track: Track; seeds: Set<string>; quality: number; order: number }>();
+  const identities = new Map<string, string>();
+  for (const bucket of buckets) {
+    for (const [index, track] of bucket.tracks.slice(0, 30).entries()) {
+      const identity = songKey(track);
+      if (!/^[A-Za-z0-9_-]{11}$/.test(track.id) || !track.title.trim() || excluded.has(track.id) || (identity && savedSongs.has(identity))) continue;
+      const key = identities.get(track.id) || identity || track.id;
+      identities.set(track.id, key);
+      const quality = 1 / (1 + index / 5);
+      const previous = candidates.get(key);
+      if (previous) {
+        previous.seeds.add(bucket.seed);
+        if (quality > previous.quality) {
+          previous.track = track;
+          previous.quality = quality;
+        }
+      } else candidates.set(key, { track, seeds: new Set([bucket.seed]), quality, order: candidates.size });
+    }
+  }
+  const score = (candidate: { track: Track; seeds: Set<string>; quality: number }) =>
+    candidate.quality + 0.35 * Math.log2(candidate.seeds.size) + (artists.has(artistKey(candidate.track)) ? 0.1 : 0);
+  const ranked = [...candidates.values()].sort((a, b) => score(b) - score(a) || a.order - b.order);
+  const selected: Track[] = [];
+  const selectedArtists = new Map<string, number>();
+  while (ranked.length && selected.length < limit) {
+    const index = ranked.findIndex(({ track }) => {
+      const artist = artistKey(track);
+      return !artist || (selectedArtists.get(artist) ?? 0) < 2;
+    });
+    if (index < 0) break;
+    const [{ track }] = ranked.splice(index, 1);
+    selected.push(track);
+    const artist = artistKey(track);
+    if (artist) selectedArtists.set(artist, (selectedArtists.get(artist) ?? 0) + 1);
+  }
+  return [...selected, ...ranked.map(({ track }) => track)].slice(0, limit);
+}

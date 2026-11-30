@@ -7,35 +7,11 @@ import { PlayingSpectrum } from "../../../shared/ui/PlayingSpectrum";
 import { loadSongSearchPage, type SongSearchCursor, type SongSearchPage } from "../search/songSearch";
 import { ArtistLinks } from "../shared/ArtistLinks";
 import { ExplicitBadge } from "../shared/ExplicitBadge";
-import { loadRelatedTracks } from "../shared/relatedTracks";
+import { loadRecommendationBuckets, recommendationSeeds, recommendedTracks, type RecommendationBucket } from "./playlistRecommendations";
 import { useSongMenu } from "../shared/SongMenu";
 import { trackDurationLabel } from "../shared/trackDuration";
 
 const recommendationLimit = 8;
-const recommendationBucketLimit = 6;
-
-function recommendationSeeds(tracks: Track[]) {
-  const ids = [...new Set(tracks.map((track) => track.id).filter((id) => /^[\w-]{11}$/.test(id)))];
-  return [...new Set([ids[0], ids[Math.floor(ids.length / 2)], ids.at(-1)])].filter(Boolean).join(",");
-}
-
-function recommendedTracks(buckets: Track[][], excluded: Set<string>, limit: number) {
-  const found = new Map<string, Track>();
-  const longest = Math.max(0, ...buckets.map((bucket) => bucket.length));
-  for (let index = 0; index < longest && found.size < limit; index++) {
-    for (const bucket of buckets) {
-      const track = bucket[index];
-      if (track?.id && !excluded.has(track.id) && !found.has(track.id)) found.set(track.id, track);
-      if (found.size === limit) break;
-    }
-  }
-  return [...found.values()];
-}
-
-async function loadRecommendationBuckets(seeds: string[], fresh: boolean) {
-  const results = await Promise.allSettled(seeds.map((id) => loadRelatedTracks(id, fresh)));
-  return results.flatMap((result) => result.status === "fulfilled" ? [result.value] : []);
-}
 
 type SongPickerActions = {
   onAdd: (track: Track) => void;
@@ -183,8 +159,8 @@ export function PlaylistSongPicker({ tracks, savedTrackIds, onAdd, onArtist, pla
   const [searching, setSearching] = useState(false);
   const [searchHeight, setSearchHeight] = useState<number>();
   const [query, setQuery] = useState("");
-  const [recommendations, setRecommendations] = useState<{ buckets: Track[][]; refresh: number; failed: boolean }>();
-  const [shown, setShown] = useState<{ tracks: Track[]; refresh: number }>({ tracks: [], refresh: 0 });
+  const [recommendations, setRecommendations] = useState<{ buckets: RecommendationBucket[]; seeds: string; refresh: number; failed: boolean }>();
+  const [shown, setShown] = useState<{ tracks: Track[]; seeds: string; refresh: number }>({ tracks: [], seeds: "", refresh: 0 });
   const [refresh, setRefresh] = useState(0);
   const completedRefresh = useRef(0);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -194,7 +170,7 @@ export function PlaylistSongPicker({ tracks, savedTrackIds, onAdd, onArtist, pla
   const focusAfterUpdate = useRef<"input" | "empty" | null>(null);
   const editAnchor = useRef<{ top: number; scroll: HTMLElement } | null>(null);
   const titleID = useId();
-  const seeds = recommendationSeeds(tracks);
+  const seeds = recommendationSeeds(tracks, refresh);
   const rows = useMemo(() => shown.tracks.filter((track) => !savedTrackIds.has(track.id)), [shown.tracks, savedTrackIds]);
   const showEmpty = !tracks.length && !searching;
   const searchQuery = query.trim();
@@ -273,9 +249,9 @@ export function PlaylistSongPicker({ tracks, savedTrackIds, onAdd, onArtist, pla
     void loadRecommendationBuckets(seeds.split(","), fresh).then((buckets) => {
       if (!active) return;
       completedRefresh.current = refresh;
-      setRecommendations((previous) => !buckets.length && previous
+      setRecommendations((previous) => !buckets.length && previous?.seeds === seeds
         ? previous
-        : { buckets, refresh: fresh ? refresh : previous?.refresh ?? 0, failed: buckets.length === 0 });
+        : { buckets, seeds, refresh, failed: buckets.length === 0 });
     });
     return () => { active = false; };
   }, [refresh, seeds]);
@@ -285,31 +261,22 @@ export function PlaylistSongPicker({ tracks, savedTrackIds, onAdd, onArtist, pla
       if (shown.tracks.length) setShown({ ...shown, tracks: [] });
       return;
     }
-    if (!recommendations) return;
-    const retained = shown.tracks.filter((track) => !savedTrackIds.has(track.id));
+    if (!recommendations || recommendations.seeds !== seeds) return;
+    const retained = recommendedTracks([{ seed: "", tracks: shown.tracks }], tracks, savedTrackIds, recommendationLimit);
     const excluded = new Set([...savedTrackIds, ...retained.map((track) => track.id)]);
-    if (recommendations.refresh > shown.refresh) {
-      const fresh = recommendedTracks(recommendations.buckets, excluded, recommendationLimit);
-      const fallback = recommendedTracks(recommendations.buckets, new Set([...savedTrackIds, ...fresh.map((track) => track.id)]), recommendationLimit - fresh.length);
+    if (recommendations.refresh > shown.refresh || shown.seeds !== seeds) {
+      const refreshExcluded = recommendations.refresh > shown.refresh ? excluded : savedTrackIds;
+      const fresh = recommendedTracks(recommendations.buckets, tracks, refreshExcluded, recommendationLimit);
+      const fallback = recommendedTracks(recommendations.buckets, [...tracks, ...fresh], new Set([...savedTrackIds, ...fresh.map((track) => track.id)]), recommendationLimit - fresh.length);
       const replacement = [...fresh, ...fallback];
-      setShown({ tracks: replacement.length ? replacement : retained, refresh: recommendations.refresh });
+      setShown({ tracks: replacement, seeds, refresh: recommendations.refresh });
       return;
     }
 
-    const more = recommendedTracks(recommendations.buckets, excluded, recommendationLimit - retained.length);
+    const more = recommendedTracks(recommendations.buckets, [...tracks, ...retained], excluded, recommendationLimit - retained.length);
     if (more.length || retained.length !== shown.tracks.length) {
       setShown({ ...shown, tracks: [...retained, ...more] });
     }
-    if (retained.length + more.length >= shown.tracks.length) return;
-
-    const savedSeeds = shown.tracks.filter((track) => savedTrackIds.has(track.id));
-    const refillSeeds = recommendationSeeds([...savedSeeds, ...tracks]);
-    void loadRecommendationBuckets(refillSeeds.split(","), true).then((buckets) => {
-      if (!buckets.some((bucket) => bucket.length)) return;
-      setRecommendations((current) => current?.refresh === recommendations.refresh
-        ? { ...current, buckets: [...current.buckets, ...buckets].slice(-recommendationBucketLimit) }
-        : current);
-    });
   }, [recommendations, savedTrackIds, seeds, shown, tracks]);
 
   return <section ref={section} className="playlist-song-picker" aria-labelledby={titleID} data-searching={searching}
