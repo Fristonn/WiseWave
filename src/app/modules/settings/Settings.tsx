@@ -430,7 +430,7 @@ export function Settings({
   const checkForUpdates = async () => {
     setOpeningUpdater(true);
     try {
-      if (await refreshUpdateStatus() === "available") await TrayControl.checkForUpdates();
+      await TrayControl.checkForUpdates();
     } catch {
       showSnackbar({ text: "couldn't open the update window" });
     } finally {
