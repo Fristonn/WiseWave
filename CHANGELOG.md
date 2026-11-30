@@ -1,3 +1,9 @@
+## 0.1.1
+
+* added new island with playback controls when minimized or closed to tray
+* swipe to change songs, scroll for volume and disable the island in settings
+* get more varied song suggestions in your playlists
+
 ## 0.1.0
 
 * install this version manually if you already have wisewave
