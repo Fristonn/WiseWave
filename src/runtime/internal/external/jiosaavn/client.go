@@ -1,6 +1,7 @@
 package jiosaavn
 
 import (
+	"context"
 	"crypto/des"
 	"encoding/base64"
 	"encoding/json"
@@ -34,6 +35,10 @@ type saavnSearchResponse struct {
 }
 
 func (c *Client) Search(query string) ([]models.Track, error) {
+	return c.SearchContext(context.Background(), query)
+}
+
+func (c *Client) SearchContext(ctx context.Context, query string) ([]models.Track, error) {
 	apiURL, err := url.Parse("https://www.jiosaavn.com/api.php")
 	if err != nil {
 		return nil, err
@@ -48,7 +53,7 @@ func (c *Client) Search(query string) ([]models.Track, error) {
 	q.Set("n", "30")
 	apiURL.RawQuery = q.Encode()
 
-	req, err := http.NewRequest("GET", apiURL.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -78,59 +83,108 @@ func (c *Client) Search(query string) ([]models.Track, error) {
 
 	var tracks []models.Track
 	for _, item := range searchResp.Results {
-		id, ok := item["id"].(string)
-		if !ok || id == "" {
-			continue
+		if track := parseTrack(item); track != nil {
+			tracks = append(tracks, *track)
 		}
-
-		title := extractString(item, "title", "song")
-		if title == "" {
-			continue
-		}
-
-		moreInfo, _ := item["more_info"].(map[string]interface{})
-		artist := extractString(moreInfo, "primary_artists", "singers", "music")
-		if artist == "" {
-			artist = extractString(item, "primary_artists", "singers")
-		}
-		if artist == "" {
-			artist = "Unknown Artist"
-		}
-
-		album := extractString(moreInfo, "album")
-		if album == "" {
-			album = extractString(item, "album")
-		}
-
-		durationSec := extractInt(moreInfo, "duration")
-		if durationSec == 0 {
-			durationSec = extractInt(item, "duration")
-		}
-
-		image := extractString(item, "image")
-		image = strings.Replace(image, "150x150", "500x500", 1)
-		image = strings.Replace(image, "50x50", "500x500", 1)
-		image = strings.Replace(image, "http://", "https://", 1)
-
-		durationText := formatDuration(durationSec)
-
-		tracks = append(tracks, models.Track{
-			ID:              "saavn:" + id,
-			Title:           cleanText(title),
-			Artist:          cleanText(artist),
-			Album:           cleanText(album),
-			Duration:        durationText,
-			DurationSeconds: durationSec,
-			AlbumArtURL:     image,
-			StreamURL:       "/api/v1/stream/saavn:" + id,
-			IsFavorite:      false,
-		})
 	}
 
 	return tracks, nil
 }
 
+func parseTrack(item map[string]interface{}) *models.Track {
+	id, ok := item["id"].(string)
+	if !ok || id == "" {
+		return nil
+	}
+
+	title := extractString(item, "title", "song")
+	if title == "" {
+		return nil
+	}
+
+	moreInfo, _ := item["more_info"].(map[string]interface{})
+	artist := extractString(moreInfo, "primary_artists", "singers", "music")
+	if artist == "" {
+		artist = extractString(item, "primary_artists", "singers")
+	}
+	if artist == "" {
+		artist = "Unknown Artist"
+	}
+
+	album := extractString(moreInfo, "album")
+	if album == "" {
+		album = extractString(item, "album")
+	}
+
+	durationSec := extractInt(moreInfo, "duration")
+	if durationSec == 0 {
+		durationSec = extractInt(item, "duration")
+	}
+
+	image := extractString(item, "image")
+	image = strings.Replace(image, "150x150", "500x500", 1)
+	image = strings.Replace(image, "50x50", "500x500", 1)
+	image = strings.Replace(image, "http://", "https://", 1)
+
+	durationText := formatDuration(durationSec)
+
+	return &models.Track{
+		ID:              "saavn:" + id,
+		Title:           cleanText(title),
+		Artist:          cleanText(artist),
+		Album:           cleanText(album),
+		Duration:        durationText,
+		DurationSeconds: durationSec,
+		AlbumArtURL:     image,
+		StreamURL:       "/api/v1/stream/saavn:" + id,
+		IsFavorite:      false,
+	}
+}
+
+func (c *Client) GetTrackByToken(ctx context.Context, token string) (*models.Track, error) {
+	params := url.Values{
+		"__call": {"webapi.get"}, "type": {"song"}, "token": {token},
+		"_format": {"json"}, "_marker": {"0"}, "cc": {"in"},
+		"ctx": {"web6dot0"}, "api_version": {"4"},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://www.jiosaavn.com/api.php?"+params.Encode(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Referer", "https://www.jiosaavn.com/")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("saavn song lookup returned %d", resp.StatusCode)
+	}
+	var result struct {
+		Songs []map[string]interface{} `json:"songs"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(&result); err != nil {
+		return nil, err
+	}
+	for _, song := range result.Songs {
+		link, err := url.Parse(extractString(song, "perma_url"))
+		if err != nil || !strings.HasSuffix(strings.TrimRight(link.Path, "/"), "/"+token) {
+			continue
+		}
+		if track := parseTrack(song); track != nil {
+			return track, nil
+		}
+	}
+	return nil, fmt.Errorf("saavn track not found for song link")
+}
+
 func (c *Client) ResolveAudioStream(saavnID string) (*innertube.ResolvedAudioStream, error) {
+	return c.ResolveAudioStreamContext(context.Background(), saavnID, 0)
+}
+
+func (c *Client) ResolveAudioStreamContext(ctx context.Context, saavnID string, maxBitrate int) (*innertube.ResolvedAudioStream, error) {
 	cleanID := strings.TrimPrefix(saavnID, "saavn:")
 	cleanID = strings.TrimPrefix(cleanID, "jiosaavn:")
 
@@ -147,7 +201,7 @@ func (c *Client) ResolveAudioStream(saavnID string) (*innertube.ResolvedAudioStr
 	q.Set("pids", cleanID)
 	apiURL.RawQuery = q.Encode()
 
-	req, err := http.NewRequest("GET", apiURL.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -179,6 +233,9 @@ func (c *Client) ResolveAudioStream(saavnID string) (*innertube.ResolvedAudioStr
 	if !ok || rawTrack == nil {
 		return nil, fmt.Errorf("track %s not found on saavn", cleanID)
 	}
+	if returnedID := extractString(rawTrack, "id"); returnedID != "" && returnedID != cleanID {
+		return nil, fmt.Errorf("saavn returned a different track")
+	}
 
 	moreInfo, _ := rawTrack["more_info"].(map[string]interface{})
 	encryptedURL := extractString(moreInfo, "encrypted_media_url")
@@ -197,7 +254,17 @@ func (c *Client) ResolveAudioStream(saavnID string) (*innertube.ResolvedAudioStr
 
 	bitrate := 160000
 	highQuality := extractString(moreInfo, "320kbps")
-	if highQuality == "true" {
+	if highQuality == "" {
+		highQuality = extractString(rawTrack, "320kbps")
+	}
+	switch {
+	case maxBitrate > 0 && maxBitrate < 48000:
+		bitrate = 12000
+	case maxBitrate > 0 && maxBitrate < 96000:
+		bitrate = 48000
+	case maxBitrate > 0 && maxBitrate < 160000:
+		bitrate = 96000
+	case highQuality == "true" && (maxBitrate == 0 || maxBitrate >= 320000):
 		bitrate = 320000
 	}
 
@@ -210,11 +277,17 @@ func (c *Client) ResolveAudioStream(saavnID string) (*innertube.ResolvedAudioStr
 	if err != nil || parsedURL.Scheme != "https" || !strings.HasSuffix(parsedURL.Hostname(), ".saavncdn.com") {
 		return nil, fmt.Errorf("invalid saavn audio host")
 	}
+	duration := extractInt(moreInfo, "duration")
+	if duration == 0 {
+		duration = extractInt(rawTrack, "duration")
+	}
 
 	return &innertube.ResolvedAudioStream{
 		URL:         finalURL,
 		Bitrate:     bitrate,
 		MimeType:    "audio/mp4",
+		Codec:       "AAC",
+		DurationMs:  int64(max(0, duration)) * 1000,
 		Itag:        140,
 		ExpiresAtMs: time.Now().Add(4 * time.Hour).UnixMilli(),
 	}, nil
