@@ -10,12 +10,25 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
+
+	"wisewave-runtime/internal/innertube"
 )
 
 const (
-	audioRangeSize int64 = 1 << 20
-	audioUserAgent       = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+	audioRangeSize    = innertube.AudioRangeBytes
+	audioUserAgent    = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+	audioReadIdle     = 8 * time.Second
+	audioRangeRetries = 2
 )
+
+func openResolvedAudio(ctx context.Context, client *http.Client, stream *innertube.ResolvedAudioStream) (*http.Response, error) {
+	userAgent := stream.UserAgent
+	if userAgent == "" {
+		userAgent = audioUserAgent
+	}
+	return openAudioStream(ctx, client, stream.URL, userAgent)
+}
 
 func openAudioStream(ctx context.Context, client *http.Client, streamURL, userAgent string) (*http.Response, error) {
 	response, err := audioRangeRequest(ctx, client, streamURL, userAgent, 0, true)
@@ -49,8 +62,10 @@ func audioRangeRequest(ctx context.Context, client *http.Client, streamURL, user
 			return cached, nil
 		}
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, streamURL, nil)
+	requestCtx, cancel := context.WithCancel(ctx)
+	request, err := http.NewRequestWithContext(requestCtx, http.MethodGet, streamURL, nil)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
 	request.Header.Set("User-Agent", userAgent)
@@ -58,13 +73,34 @@ func audioRangeRequest(ctx context.Context, client *http.Client, streamURL, user
 		request.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", start, start+audioRangeSize-1))
 	}
 	response, err := client.Do(request)
-	if err == nil && path != "" && response.StatusCode == http.StatusPartialContent && !isUMPResponse(response) {
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	response.Body = &audioResponseBody{ReadCloser: response.Body, cancel: cancel}
+	if path != "" && response.StatusCode == http.StatusPartialContent && !isUMPResponse(response) {
 		actualStart, end, _, ok := parseAudioContentRange(response.Header.Get("Content-Range"), streamURL)
 		if ok && actualStart == start && end-start+1 <= audioRangeSize {
 			response.Body = &cachingAudioRange{ReadCloser: response.Body, path: path, expected: end - start + 1, saved: savedAudioRange{ContentRange: response.Header.Get("Content-Range"), ContentType: response.Header.Get("Content-Type")}}
 		}
 	}
-	return response, err
+	return response, nil
+}
+
+type audioResponseBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (body *audioResponseBody) Read(buffer []byte) (int, error) {
+	timer := time.AfterFunc(audioReadIdle, body.cancel)
+	defer timer.Stop()
+	return body.ReadCloser.Read(buffer)
+}
+
+func (body *audioResponseBody) Close() error {
+	body.cancel()
+	return body.ReadCloser.Close()
 }
 
 func parseAudioContentRange(value, streamURL string) (int64, int64, int64, bool) {
@@ -107,6 +143,7 @@ type audioRangeReader struct {
 	offset    int64
 	end       int64
 	emptyRead int
+	retries   int
 	closed    atomic.Bool
 }
 
@@ -117,6 +154,9 @@ func (r *audioRangeReader) Read(buffer []byte) (int, error) {
 	for {
 		if r.closed.Load() {
 			return 0, io.ErrClosedPipe
+		}
+		if err := r.ctx.Err(); err != nil {
+			return 0, err
 		}
 		if r.offset >= r.total {
 			return 0, io.EOF
@@ -141,24 +181,24 @@ func (r *audioRangeReader) Read(buffer []byte) (int, error) {
 		r.offset += int64(n)
 		if n > 0 {
 			r.emptyRead = 0
+			r.retries = 0
 		}
-		if r.offset > r.end || err == io.EOF {
+		if r.offset > r.end || err != nil {
 			r.clearBody(body)
 		}
-		if err != nil && err != io.EOF {
-			r.clearBody(body)
-			return n, err
-		}
-		if err == io.EOF && r.offset <= r.end {
-			r.emptyRead++
-			if r.emptyRead >= 3 {
-				return n, io.ErrUnexpectedEOF
+		if err != nil && r.offset <= r.end {
+			if r.ctx.Err() != nil || r.closed.Load() || r.retries >= audioRangeRetries {
+				if err == io.EOF {
+					err = io.ErrUnexpectedEOF
+				}
+				return n, err
 			}
+			r.retries++
 		}
 		if n > 0 {
 			return n, nil
 		}
-		if err == io.EOF {
+		if err != nil {
 			continue
 		}
 		r.emptyRead++
@@ -184,13 +224,13 @@ func (r *audioRangeReader) openNext() error {
 		_ = response.Body.Close()
 		return fmt.Errorf("invalid audio range %q", response.Header.Get("Content-Range"))
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.closed.Load() {
 		_ = response.Body.Close()
 		return io.ErrClosedPipe
 	}
-	r.mu.Lock()
 	r.body = response.Body
-	r.mu.Unlock()
 	r.end = end
 	return nil
 }
