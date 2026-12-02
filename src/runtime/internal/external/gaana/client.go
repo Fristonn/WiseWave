@@ -1,6 +1,7 @@
 package gaana
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/base64"
@@ -30,6 +31,10 @@ func NewClient() *Client {
 }
 
 func (c *Client) Search(query string) ([]models.Track, error) {
+	return c.SearchContext(context.Background(), query)
+}
+
+func (c *Client) SearchContext(ctx context.Context, query string) ([]models.Track, error) {
 	params := url.Values{}
 	params.Set("type", "search")
 	params.Set("country", "IN")
@@ -38,7 +43,7 @@ func (c *Client) Search(query string) ([]models.Track, error) {
 	params.Set("secType", "track")
 
 	apiURL := fmt.Sprintf("https://gaana.com/apiv2?%s", params.Encode())
-	req, err := http.NewRequest("POST", apiURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -90,49 +95,78 @@ func (c *Client) Search(query string) ([]models.Track, error) {
 				continue
 			}
 
-			seo := extractString(row, "seo")
-			title := extractString(row, "track_title", "name")
-			if seo == "" || title == "" {
-				continue
+			if track := parseTrack(row, extractString(row, "seo")); track != nil {
+				tracks = append(tracks, *track)
 			}
-
-			artist := extractArtists(row["artist"])
-			album := extractString(row, "album_title", "album")
-			durationSec := extractInt(row, "duration")
-			artwork := extractString(row, "artwork_large", "atw")
-			artwork = strings.Replace(artwork, "http://", "https://", 1)
-
-			tracks = append(tracks, models.Track{
-				ID:              "gaana:" + seo,
-				Title:           cleanText(title),
-				Artist:          cleanText(artist),
-				Album:           cleanText(album),
-				Duration:        formatDuration(durationSec),
-				DurationSeconds: durationSec,
-				AlbumArtURL:     artwork,
-				StreamURL:       "/api/v1/stream/gaana:" + seo,
-				IsFavorite:      false,
-			})
 		}
 	}
 
 	return tracks, nil
 }
 
-func (c *Client) ResolveAudioStream(slug string) (*innertube.ResolvedAudioStream, error) {
-	cleanSlug := strings.TrimPrefix(slug, "gaana:")
-
-	trackID, err := c.getTrackIDBySlug(cleanSlug)
+func (c *Client) GetTrackBySlug(ctx context.Context, slug string) (*models.Track, error) {
+	metadata, err := c.trackDetails(ctx, slug)
 	if err != nil {
 		return nil, err
 	}
+	track := parseTrack(metadata, slug)
+	if track == nil {
+		return nil, fmt.Errorf("gaana track metadata missing")
+	}
+	return track, nil
+}
+
+func parseTrack(row map[string]interface{}, slug string) *models.Track {
+	title := extractString(row, "track_title", "name", "ti")
+	if slug == "" || title == "" {
+		return nil
+	}
+	artist := extractArtists(row["artist"])
+	if artist == "" {
+		artist = extractString(row, "sti")
+	}
+	duration := extractInt(row, "duration")
+	return &models.Track{
+		ID:              "gaana:" + slug,
+		Title:           cleanText(title),
+		Artist:          cleanText(artist),
+		Album:           cleanText(extractString(row, "album_title", "album")),
+		Duration:        formatDuration(duration),
+		DurationSeconds: duration,
+		AlbumArtURL:     strings.Replace(extractString(row, "artwork_large", "atw", "aw"), "http://", "https://", 1),
+		StreamURL:       "/api/v1/stream/gaana:" + slug,
+	}
+}
+
+func (c *Client) ResolveAudioStream(slug string) (*innertube.ResolvedAudioStream, error) {
+	return c.ResolveAudioStreamContext(context.Background(), slug, 0)
+}
+
+func (c *Client) ResolveAudioStreamContext(ctx context.Context, slug string, maxBitrate int) (*innertube.ResolvedAudioStream, error) {
+	cleanSlug := strings.TrimPrefix(slug, "gaana:")
+
+	track, err := c.trackDetails(ctx, cleanSlug)
+	if err != nil {
+		return nil, err
+	}
+	trackID := extractString(track, "track_id", "entity_id")
+	if trackID == "" {
+		return nil, fmt.Errorf("missing track id")
+	}
+	quality := "high"
+	switch {
+	case maxBitrate > 0 && maxBitrate < 64000:
+		quality = "low"
+	case maxBitrate > 0 && maxBitrate < 128000:
+		quality = "medium"
+	}
 
 	form := url.Values{}
-	form.Set("quality", "high")
+	form.Set("quality", quality)
 	form.Set("track_id", trackID)
 	form.Set("stream_format", "mp4")
 
-	req, err := http.NewRequest("POST", "https://gaana.com/api/stream-url", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://gaana.com/api/stream-url", strings.NewReader(form.Encode()))
 	if err != nil {
 		return nil, err
 	}
@@ -178,14 +212,17 @@ func (c *Client) ResolveAudioStream(slug string) (*innertube.ResolvedAudioStream
 
 	return &innertube.ResolvedAudioStream{
 		URL:         hlsURL,
-		Bitrate:     320000,
+		Bitrate:     max(0, extractInt(dataObj, "bit_rate")) * 1000,
 		MimeType:    "application/vnd.apple.mpegurl",
+		Codec:       "AAC",
+		IsHLS:       true,
+		DurationMs:  int64(max(0, extractInt(track, "duration"))) * 1000,
 		Itag:        999,
 		ExpiresAtMs: time.Now().Add(1 * time.Hour).UnixMilli(),
 	}, nil
 }
 
-func (c *Client) getTrackIDBySlug(slug string) (string, error) {
+func (c *Client) trackDetails(ctx context.Context, slug string) (map[string]interface{}, error) {
 	params := url.Values{}
 	params.Set("type", "songDetail")
 	params.Set("country", "IN")
@@ -193,9 +230,9 @@ func (c *Client) getTrackIDBySlug(slug string) (string, error) {
 	params.Set("seokey", slug)
 
 	apiURL := fmt.Sprintf("https://gaana.com/apiv2?%s", params.Encode())
-	req, err := http.NewRequest("POST", apiURL, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, apiURL, nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	req.Header.Set("Origin", "https://gaana.com")
 	req.Header.Set("Referer", "https://gaana.com/")
@@ -204,40 +241,37 @@ func (c *Client) getTrackIDBySlug(slug string) (string, error) {
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("gaana songDetail returned %d", resp.StatusCode)
+		return nil, fmt.Errorf("gaana songDetail returned %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
 	var detailResp map[string]interface{}
 	if err := json.Unmarshal(body, &detailResp); err != nil {
-		return "", err
+		return nil, err
 	}
 
 	tracksList, ok := detailResp["tracks"].([]interface{})
 	if !ok || len(tracksList) == 0 {
-		return "", fmt.Errorf("song detail not found for %s", slug)
+		return nil, fmt.Errorf("song detail not found for %s", slug)
 	}
 
 	item, ok := tracksList[0].(map[string]interface{})
 	if !ok {
-		return "", fmt.Errorf("invalid track detail format")
+		return nil, fmt.Errorf("invalid track detail format")
 	}
-
-	trackID := extractString(item, "track_id", "entity_id")
-	if trackID == "" {
-		return "", fmt.Errorf("missing track id")
+	if returnedSlug := extractString(item, "seokey"); returnedSlug != slug && extractString(item, "canonical_seokey") != slug {
+		return nil, fmt.Errorf("gaana returned a different track")
 	}
-
-	return trackID, nil
+	return item, nil
 }
 
 func decryptGaanaStreamPath(streamPath string) (string, error) {
@@ -250,13 +284,14 @@ func decryptGaanaStreamPath(streamPath string) (string, error) {
 		return "", fmt.Errorf("invalid stream path header offset")
 	}
 
-	encoded := streamPath[offset+16:]
-	ciphertext, err := base64.RawURLEncoding.DecodeString(encoded)
+	encoded := strings.TrimRight(streamPath[offset+16:], "=")
+	encoding := base64.RawURLEncoding
+	if strings.ContainsAny(encoded, "+/") {
+		encoding = base64.RawStdEncoding
+	}
+	ciphertext, err := encoding.DecodeString(encoded)
 	if err != nil {
-		ciphertext, err = base64.URLEncoding.DecodeString(encoded)
-		if err != nil {
-			return "", err
-		}
+		return "", err
 	}
 
 	if len(ciphertext) < 16 {
