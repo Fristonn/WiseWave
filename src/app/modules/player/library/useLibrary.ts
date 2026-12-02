@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Music, type Track } from "../../../mygo";
 import { useSnackbar } from "../../../shared/ui/Snackbar";
 import { formatDurationSeconds, trackDurationSeconds, withTrackDuration } from "../shared/trackDuration";
@@ -104,7 +104,7 @@ export function useLibrary() {
   const [error, setError] = useState(loadError.current);
   const notify = useSnackbar();
   const durationSyncRequested = useRef(new Set<string>());
-  const update = (change: (current: Data) => Data) => {
+  const update = useCallback((change: (current: Data) => Data) => {
     const next = change(currentData.current);
     if (next === currentData.current) return true;
     try {
@@ -117,7 +117,7 @@ export function useLibrary() {
       setError("couldn't save your library changes");
       return false;
     }
-  };
+  }, []);
   useEffect(() => {
     const tracks = [...new Map([...data.liked, ...data.playlists.flatMap((playlist) => playlist.tracks)]
       .filter((track) => !durationSeconds(track) && !durationSyncRequested.current.has(track.id))
@@ -160,14 +160,14 @@ export function useLibrary() {
     }));
     if (saved && !alreadyLiked) onAdded(addedNotice(track.title, track.album_art_url, "Liked Songs"));
   };
-  const create = (name: string, description: string, cover?: string, track?: Track) => {
+  const create = useCallback((name: string, description: string, cover?: string, track?: Track) => {
     const playlist: Playlist = { id: crypto.randomUUID(), name, description, cover, tracks: track ? [withLibraryMeta(track)] : [] };
     if (update((current) => ({ ...current, playlists: [playlist, ...current.playlists] })) && track) {
       notify(addedNotice(track.title, track.album_art_url, name));
     }
     return playlist;
-  };
-  const add = (id: string, track: Track) => {
+  }, [notify, update]);
+  const add = useCallback((id: string, track: Track) => {
     const playlist = currentData.current.playlists.find((item) => item.id === id);
     if (!playlist || playlist.tracks.some((item) => item.id === track.id)) return;
     const saved = update((current) => ({
@@ -175,7 +175,7 @@ export function useLibrary() {
       playlists: current.playlists.map((item) => item === playlist ? { ...item, tracks: [...item.tracks, withLibraryMeta(track)] } : item),
     }));
     if (saved) notify(addedNotice(track.title, track.album_art_url, playlist.name));
-  };
+  }, [notify, update]);
   const remove = (id: string, track: Track) => update((current) => ({
     ...current,
     playlists: current.playlists.map((playlist) => playlist.id === id
