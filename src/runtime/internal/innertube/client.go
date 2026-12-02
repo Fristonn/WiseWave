@@ -90,6 +90,7 @@ type ResolvedAudioStream struct {
 	LoudnessDB    float64
 	Codec         string
 	IsHLS         bool
+	UserAgent     string `json:"-"`
 }
 
 func (c *Client) ResolveAudioStream(videoID string) (*ResolvedAudioStream, error) {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"mime"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -27,12 +28,16 @@ const (
 	CodecAAC
 )
 
+const AudioRangeBytes int64 = 1 << 20
+
 type StreamOptions struct {
 	PreferredCodec AudioCodec
 	RequireCodec   bool
 	Validate       bool
 	MaxBitrate     int
 	Timeout        time.Duration
+	NativeAudio    bool
+	LowestBitrate  bool
 }
 
 type singleflightCall struct {
@@ -90,20 +95,20 @@ var ExtendedPlayerClients = []PlayerClient{
 		OSVersion: "17.5.1",
 	},
 	{
-		Name:      "ANDROID_VR",
-		Version:   "1.65.10",
-		APIKey:    "AIzaSyD-p045F_WzU-vA_YgX20SCx4KAo",
-		UserAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-		OSName:    "Android",
-		OSVersion: "12",
-	},
-	{
 		Name:      "VISIONOS",
 		Version:   visionOSVersion,
 		APIKey:    "AIzaSyAO_FJ2SlqAz8GlBg1fA54p0wDE7Xk80mU",
 		UserAgent: visionOSUserAgent,
 		OSName:    "visionOS",
 		OSVersion: "26.5.23O471",
+	},
+	{
+		Name:      "ANDROID_VR",
+		Version:   "1.65.10",
+		APIKey:    "AIzaSyD-p045F_WzU-vA_YgX20SCx4KAo",
+		UserAgent: "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+		OSName:    "Android",
+		OSVersion: "12",
 	},
 	{
 		Name:      "ANDROID_MUSIC",
@@ -132,7 +137,7 @@ func (c *Client) ResolveAudio(ctx context.Context, videoID string, opts StreamOp
 		return nil, errors.New("youtube: resolve requires video id")
 	}
 
-	flightKey := fmt.Sprintf("%s:%d:%t:%t:%d", videoID, opts.PreferredCodec, opts.RequireCodec, opts.Validate, opts.MaxBitrate)
+	flightKey := fmt.Sprintf("%s:%d:%t:%t:%d:%t:%t", videoID, opts.PreferredCodec, opts.RequireCodec, opts.Validate, opts.MaxBitrate, opts.NativeAudio, opts.LowestBitrate)
 	return c.flights.DoContext(ctx, flightKey, func() (*ResolvedAudioStream, error) {
 		return c.doResolveAudio(ctx, videoID, opts)
 	})
@@ -176,7 +181,7 @@ func (c *Client) doResolveAudio(ctx context.Context, videoID string, opts Stream
 		}
 
 		if opts.Validate {
-			if probeErr := c.probeStream(ctx, stream.URL, client.UserAgent); probeErr != nil {
+			if probeErr := c.probeStream(ctx, stream.URL, client.UserAgent, 0); probeErr != nil {
 				decoded, decodeErr := c.decryptStream(ctx, stream.URL, "", "")
 				if decodeErr != nil {
 					lastErr = fmt.Errorf("stream validation: %v; cipher: %w", probeErr, decodeErr)
@@ -186,11 +191,20 @@ func (c *Client) doResolveAudio(ctx context.Context, videoID string, opts Stream
 					lastErr = probeErr
 					continue
 				}
-				if retryErr := c.probeStream(ctx, decoded, client.UserAgent); retryErr != nil {
+				if retryErr := c.probeStream(ctx, decoded, client.UserAgent, 0); retryErr != nil {
 					lastErr = retryErr
 					continue
 				}
 				stream.URL = decoded
+			}
+			if client.Name == "ANDROID_VR" && stream.ContentLength > AudioRangeBytes {
+				rangeCtx, rangeCancel := context.WithTimeout(ctx, 4*time.Second)
+				rangeErr := c.probeStream(rangeCtx, stream.URL, client.UserAgent, AudioRangeBytes)
+				rangeCancel()
+				if rangeErr != nil {
+					lastErr = fmt.Errorf("stream continuation: %w", rangeErr)
+					continue
+				}
 			}
 		}
 
@@ -324,6 +338,11 @@ func (c *Client) resolveFromPlayerEndpoint(ctx context.Context, videoID string, 
 			return nil, fmt.Errorf("playability status: %s (%s)", status, reason)
 		}
 	}
+	if details, ok := safeMap(root["videoDetails"]); ok {
+		if resolvedID := safeString(details["videoId"]); resolvedID != "" && resolvedID != videoID {
+			return nil, errors.New("player returned a different video")
+		}
+	}
 
 	if responseCtx, ok := safeMap(root["responseContext"]); ok {
 		if vData := safeString(responseCtx["visitorData"]); vData != "" && c.MusicClient != nil {
@@ -339,6 +358,9 @@ func (c *Client) resolveFromPlayerEndpoint(ctx context.Context, videoID string, 
 	formats := extractAudioCandidates(streamingData)
 	formats = slices.DeleteFunc(formats, func(format map[string]interface{}) bool {
 		mime := strings.ToLower(safeString(format["mimeType"]))
+		if opts.NativeAudio && !supportsNativeAudio(mime) {
+			return true
+		}
 		if opts.RequireCodec && ((opts.PreferredCodec == CodecOpus && !strings.Contains(mime, "opus")) || (opts.PreferredCodec == CodecAAC && !strings.Contains(mime, "mp4a") && !strings.Contains(mime, "aac"))) {
 			return true
 		}
@@ -353,7 +375,7 @@ func (c *Client) resolveFromPlayerEndpoint(ctx context.Context, videoID string, 
 		return err != nil || values.Get("url") == ""
 	})
 	if len(formats) > 0 {
-		chosen := chooseBestAudioFormat(formats, opts.PreferredCodec, opts.MaxBitrate)
+		chosen := chooseBestAudioFormat(formats, opts.PreferredCodec, opts.MaxBitrate, opts.LowestBitrate)
 		if chosen != nil {
 			directURL := safeString(chosen["url"])
 			if directURL == "" {
@@ -418,6 +440,7 @@ func (c *Client) resolveFromPlayerEndpoint(ctx context.Context, videoID string, 
 					LoudnessDB:    loudness,
 					Codec:         codec,
 					IsHLS:         false,
+					UserAgent:     client.UserAgent,
 				}, nil
 			}
 		}
@@ -431,6 +454,7 @@ func (c *Client) resolveFromPlayerEndpoint(ctx context.Context, videoID string, 
 			ExpiresAtMs: time.Now().Add(6 * time.Hour).UnixMilli(),
 			Codec:       "AAC",
 			IsHLS:       true,
+			UserAgent:   client.UserAgent,
 		}, nil
 	}
 
@@ -467,7 +491,16 @@ func extractAudioCandidates(streamingData map[string]interface{}) []map[string]i
 	return results
 }
 
-func chooseBestAudioFormat(formats []map[string]interface{}, preferred AudioCodec, maxBitrate int) map[string]interface{} {
+func supportsNativeAudio(mimeType string) bool {
+	mediaType, params, err := mime.ParseMediaType(mimeType)
+	if err != nil {
+		return false
+	}
+	codec := params["codecs"]
+	return (mediaType == "audio/webm" && codec == "opus") || (mediaType == "audio/mp4" && codec == "mp4a.40.2")
+}
+
+func chooseBestAudioFormat(formats []map[string]interface{}, preferred AudioCodec, maxBitrate int, lowestBitrate bool) map[string]interface{} {
 	if len(formats) == 0 {
 		return nil
 	}
@@ -487,13 +520,14 @@ func chooseBestAudioFormat(formats []map[string]interface{}, preferred AudioCode
 	if maxBitrate > 0 {
 		limited := make([]map[string]interface{}, 0, len(valid))
 		for _, format := range valid {
-			if safeInt(format["bitrate"]) <= maxBitrate {
+			if bitrate := safeInt(format["bitrate"]); bitrate > 0 && bitrate <= maxBitrate {
 				limited = append(limited, format)
 			}
 		}
-		if len(limited) > 0 {
-			valid = limited
+		if len(limited) == 0 {
+			return nil
 		}
+		valid = limited
 	}
 
 	var nonDRC []map[string]interface{}
@@ -510,6 +544,9 @@ func chooseBestAudioFormat(formats []map[string]interface{}, preferred AudioCode
 
 	scoreFormat := func(f map[string]interface{}) int {
 		bitrate := safeInt(f["bitrate"])
+		if lowestBitrate {
+			return -bitrate
+		}
 		mime := safeString(f["mimeType"])
 		isOpus := strings.Contains(mime, "opus")
 		isAAC := strings.Contains(mime, "mp4a") || strings.Contains(mime, "aac")
@@ -537,7 +574,7 @@ func chooseBestAudioFormat(formats []map[string]interface{}, preferred AudioCode
 	bestScore := -1
 	for _, f := range candidates {
 		s := scoreFormat(f)
-		if s > bestScore {
+		if best == nil || s > bestScore {
 			bestScore = s
 			best = f
 		}
@@ -599,7 +636,7 @@ func extractLoudness(root map[string]interface{}) float64 {
 	return 0
 }
 
-func (c *Client) probeStream(ctx context.Context, mediaURL, userAgent string) error {
+func (c *Client) probeStream(ctx context.Context, mediaURL, userAgent string, offset int64) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mediaURL, nil)
 	if err != nil {
 		return err
@@ -608,6 +645,10 @@ func (c *Client) probeStream(ctx context.Context, mediaURL, userAgent string) er
 		req.Header.Set("User-Agent", userAgent)
 	} else {
 		req.Header.Set("User-Agent", browserUserAgent)
+	}
+	host := req.URL.Hostname()
+	if offset > 0 || host == "googlevideo.com" || strings.HasSuffix(host, ".googlevideo.com") {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, offset+AudioRangeBytes-1))
 	}
 
 	resp, err := c.httpClient.Do(req)
@@ -619,6 +660,9 @@ func (c *Client) probeStream(ctx context.Context, mediaURL, userAgent string) er
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		return fmt.Errorf("probe returned HTTP %d", resp.StatusCode)
 	}
+	if offset > 0 && (resp.StatusCode != http.StatusPartialContent || !strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", offset))) {
+		return errors.New("probe returned a different audio range")
+	}
 
 	contentType := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.Contains(contentType, "yt-ump") {
@@ -629,6 +673,9 @@ func (c *Client) probeStream(ctx context.Context, mediaURL, userAgent string) er
 	sample, err := io.ReadAll(limitReader)
 	if err != nil && err != io.EOF {
 		return fmt.Errorf("probe read error: %w", err)
+	}
+	if len(sample) == 0 {
+		return errors.New("probe returned no audio data")
 	}
 
 	startsAtZero := true
