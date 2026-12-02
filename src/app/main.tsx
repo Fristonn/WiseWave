@@ -24,6 +24,10 @@ try {
     const parsed = JSON.parse(stored);
     if (parsed.ui) document.documentElement.dataset.ui = String(parsed.ui).toLowerCase();
     document.documentElement.dataset.motion = parsed.motion ? "reduce" : "";
+    if (Object.hasOwn(parsed, "vol")) {
+      delete parsed.vol;
+      localStorage.setItem("wisewave-settings", JSON.stringify(parsed));
+    }
   }
 } catch {}
 

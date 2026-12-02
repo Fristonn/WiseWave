@@ -5,6 +5,7 @@ import { feedbackText } from "../../../shared/feedbackText";
 import { readEqualizer, type EqualizerSettings } from "./equalizerSettings";
 
 const emptyLyrics: Line[] = [];
+const playerVolumeKey = "wisewave-player-volume";
 
 function parseDuration(duration?: string | number): number {
   if (typeof duration === "number" && duration > 0) return duration;
@@ -21,16 +22,13 @@ function readPlaybackSettings() {
   catch { return {}; }
 }
 
-function persistVolume(value: number) {
+function readPlayerVolume(): number {
   try {
-    const percent = Math.round(value);
-    const current = readPlaybackSettings();
-    if (current.vol === percent) return;
-    const next = { ...current, vol: percent };
-    localStorage.setItem("wisewave-settings", JSON.stringify(next));
-    window.dispatchEvent(new CustomEvent("wisewave-settings-changed", { detail: next }));
-    window.dispatchEvent(new Event("wisewave-settings-updated"));
+    const stored = localStorage.getItem(playerVolumeKey)?.trim();
+    const value = stored ? Number(stored) : NaN;
+    if (value >= 0 && value <= 100) return value;
   } catch {}
+  return 100;
 }
 
 function readCurrentTrack(): Track | null {
@@ -156,7 +154,7 @@ export function useMusic() {
   const positionRef = useRef(position);
   positionRef.current = position;
   const [duration, setDuration] = useState(0);
-  const [volume, setVolume] = useState(() => { const value = readPlaybackSettings().vol; return typeof value === "number" && Number.isFinite(value) ? Math.round(Math.max(0, Math.min(100, value))) : 100; });
+  const [volume, setVolume] = useState(readPlayerVolume);
   const [muted, setMuted] = useState(false);
   const volumeRef = useRef(volume);
   const mutedRef = useRef(muted);
@@ -761,9 +759,12 @@ export function useMusic() {
     play(prev, [prev], { fromHistory: true });
   };
   const changeVolume = (value: number) => {
+    if (!Number.isFinite(value)) return;
     const next = Math.max(0, Math.min(100, value));
+    if (next !== volumeRef.current) {
+      try { localStorage.setItem(playerVolumeKey, String(next)); } catch {}
+    }
     volumeRef.current = next; mutedRef.current = false; setVolume(next); setMuted(false);
-    persistVolume(next);
     volumeChain.current = volumeChain.current.then(() => Playback.volume(next / 100)).catch(() => setError("couldn't change the volume"));
   };
 
@@ -943,7 +944,7 @@ export function useMusic() {
   }, []);
 
   useEffect(() => {
-    void Playback.volume(volumeRef.current / 100).catch(() => setError("couldn't set the starting volume"));
+    void Playback.volume(volumeRef.current / 100).catch(() => setError("couldn't set the volume"));
   }, []);
 
   const effectiveDuration = Math.round(duration || track?.duration_seconds || parseDuration(track?.duration) || 0);

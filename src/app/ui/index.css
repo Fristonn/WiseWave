@@ -5696,56 +5696,6 @@ kbd {
   flex: none;
 }
 
-.settings-rng {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  flex: none;
-}
-
-.settings-rng output {
-  min-width: 48px;
-  text-align: right;
-  font-family: var(--font-player);
-  font-weight: 500;
-  font-size: 14px;
-  font-variant-numeric: tabular-nums;
-  color: #a4a4a4;
-}
-
-.settings-rng input[type="range"] {
-  -webkit-appearance: none;
-  appearance: none;
-  width: 180px;
-  height: 5px;
-  border-radius: 999px;
-  background: linear-gradient(to right, var(--acc, #ffffff) var(--p, 50%), #ffffff20 var(--p, 50%));
-  cursor: pointer;
-}
-
-.settings-rng input[type="range"]::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--acc, #ffffff);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
-  transition: transform 0.1s ease;
-}
-
-.settings-rng input[type="range"]:hover::-webkit-slider-thumb {
-  transform: scale(1.15);
-}
-
-.settings-rng input[type="range"]::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--acc, #ffffff);
-  border: none;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.4);
-}
-
 .settings-action-buttons {
   display: flex;
   flex: none;

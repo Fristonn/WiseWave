@@ -95,7 +95,6 @@ const DEFAULT_SETTINGS = {
   mini: false,
   startup: "No",
   norm: false,
-  vol: 100,
   auto: true,
   resume: true,
   watch: true,
@@ -135,13 +134,8 @@ interface SettingRowDef {
   l: string;
   d?: string | null;
   dep?: keyof SettingsState;
-  t: "tog" | "seg" | "dd" | "prog" | "zoom" | "eq" | "rng" | "time" | "btn" | "txt" | "kb";
+  t: "tog" | "seg" | "dd" | "prog" | "zoom" | "eq" | "time" | "btn" | "txt" | "kb";
   o?: readonly string[];
-  min?: number;
-  max?: number;
-  u?: string;
-  z?: string;
-  s?: number;
   a?: string;
   b?: string;
   v?: string | string[];
@@ -187,7 +181,6 @@ const SETTINGS_SECTIONS: Record<string, SettingSectionDef> = {
         h: "Sound",
         r: [
           { k: "norm", l: "Normalize volume", d: "Keeps loudness even between tracks.", t: "tog" },
-          { k: "vol", l: "Startup volume", min: 0, max: 100, u: "%", z: "Muted", t: "rng" },
           { l: "Equalizer", d: "Adjust the sound across six frequency bands.", t: "eq" },
         ],
       },
@@ -355,7 +348,6 @@ export function Settings({
       return {
         ...DEFAULT_SETTINGS,
         ...parsed,
-        vol: typeof parsed.vol === "number" && Number.isFinite(parsed.vol) ? Math.round(Math.max(0, Math.min(100, parsed.vol))) : DEFAULT_SETTINGS.vol,
         auto: typeof autoplay === "boolean" ? autoplay : parsed.auto ?? DEFAULT_SETTINGS.auto,
         dc: typeof discordEnabled === "boolean" ? discordEnabled : parsed.dc ?? DEFAULT_SETTINGS.dc,
       };
@@ -609,11 +601,6 @@ export function Settings({
     return !st[dep];
   };
 
-  const formatRangeValue = (r: SettingRowDef, val: number) => {
-    if (val === 0 && r.z) return r.z;
-    return `${val}${r.u === "%" ? "" : " "}${r.u || ""}`;
-  };
-
   const renderControl = (r: SettingRowDef) => {
     if (!r.k && r.t !== "btn" && r.t !== "txt") return null;
     const val = r.k === "startup" ? startupMode : r.k ? st[r.k] : undefined;
@@ -686,32 +673,6 @@ export function Settings({
           open={openDropdown === key} busy={busy} disabled={busy || (startup && startupMode === "Unavailable")}
           onOpenChange={(open) => setOpenDropdown((current) => open ? key : current === key ? null : current)}
           onSelect={(option) => updateSetting(key, option as SettingsState[typeof key])} />;
-      }
-
-      case "rng": {
-        const min = r.min ?? 0;
-        const max = r.max ?? 100;
-        const numVal = typeof val === "number" ? val : min;
-        const pct = ((numVal - min) / (max - min)) * 100;
-
-        return (
-          <div className="settings-rng">
-            <input
-              type="range"
-              aria-label={r.l}
-              min={min}
-              max={max}
-              step={r.s || 1}
-              value={numVal}
-              style={{ "--p": `${pct}%` } as React.CSSProperties}
-              onChange={(e) => {
-                const nextNum = Number(e.target.value);
-                if (r.k) updateSetting(r.k, nextNum as any);
-              }}
-            />
-            <output>{formatRangeValue(r, numVal)}</output>
-          </div>
-        );
       }
 
       case "time":
