@@ -1,3 +1,10 @@
+## 0.1.2
+
+* matched the youtube music search order and added previews for pasted track and playlist links
+* improved playback recovery after buffering stalls and reduced memory use for cached audio
+* added smooth sidebar transitions and improved spacing for hindi lyrics
+* restored the mygo updater for signed windows updates
+
 ## 0.1.1
 
 * added new island with playback controls when minimized or closed to tray
