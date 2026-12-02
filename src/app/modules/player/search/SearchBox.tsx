@@ -1,11 +1,11 @@
 import { ExplicitBadge } from "../shared/ExplicitBadge";
 import { useEffect, useRef, useState } from "react";
 import { History, Play, Search, X } from "lucide-react";
-import { Music, type CatalogAlbum, type CatalogArtist, type CatalogPlaylist, type Track } from "../../../mygo";
+import { Music, type CatalogAlbum, type CatalogArtist, type CatalogPlaylist, type PlaylistDetail, type Track } from "../../../mygo";
 import { Artwork } from "../../../shared/ui/Artwork";
 import { MarqueeText } from "../../../shared/ui/MarqueeText";
 import { useSongMenu } from "../shared/SongMenu";
-import { ArtistLinks } from "../shared/ArtistLinks";
+import { SearchTrackMetadata } from "./SearchTrackMetadata";
 import { PlayerAlert } from "../shared/PlayerAlert";
 import { loadSearchSuggest, peekSearchSuggest } from "./searchCache";
 import { SearchSkeleton } from "./SearchSkeleton";
@@ -23,13 +23,39 @@ export function clearSearchHistory() {
   return true;
 }
 
-function supportedMusicLink(value: string) {
+function parseMusicLink(value: string): URL | null {
   try {
-    const url = new URL(value);
+    const url = new URL(value.replaceAll("\\&", "&"));
     const host = url.hostname.toLowerCase().replace(/^www\./, "");
-    return url.protocol === "https:" && ((host === "open.spotify.com" && /^(?:\/intl-[a-z]{2})?\/track\/[A-Za-z0-9]{22}(?:\/|$)/i.test(url.pathname)) || (host === "gaana.com" && /^\/song\/[^/]+\/?$/.test(url.pathname)) || (host === "jiosaavn.com" && /^\/song\/[^/]+\/[^/]+\/?$/.test(url.pathname)));
-  } catch { return false; }
+    if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+    switch (host) {
+      case "music.youtube.com": {
+        const isTrack = /^\/watch\/?$/.test(url.pathname) && /^[A-Za-z0-9_-]{11}$/.test(url.searchParams.get("v") || "");
+        return isTrack || youtubePlaylistID(url) ? url : null;
+      }
+      case "open.spotify.com": return /^(?:\/intl-[a-z-]+)?\/track\/[A-Za-z0-9]{22}\/?$/i.test(url.pathname) ? url : null;
+      case "gaana.com": return /^\/song\/[^/]+\/?$/.test(url.pathname) ? url : null;
+      case "jiosaavn.com": return /^\/song\/[^/]+\/[^/]+\/?$/.test(url.pathname) ? url : null;
+      default: return null;
+    }
+  } catch { return null; }
 }
+
+function youtubePlaylistID(url: URL): string | undefined {
+  if (url.hostname.replace(/^www\./, "") !== "music.youtube.com" || !/^\/playlist\/?$/.test(url.pathname)) return;
+  const id = url.searchParams.get("list") || "";
+  if (id.length <= 160 && /^(?:PL|VL|RD|OLAK5uy_)[A-Za-z0-9_-]+$/.test(id)) return id;
+}
+
+function linkStartPosition(link: URL): number | undefined {
+  if (link.hostname.replace(/^www\./, "") !== "music.youtube.com") return;
+  const match = /^(\d+)s?$/.exec(link.searchParams.get("t") || "");
+  if (!match) return;
+  const seconds = Number(match[1]);
+  if (seconds > 0 && seconds <= 86400) return seconds;
+}
+
+type LinkLookup = { href: string; track?: Track; playlist?: PlaylistDetail; pending?: boolean; failed?: boolean };
 
 function loadHistory(): string[] {
   try {
@@ -62,32 +88,69 @@ export function SearchBox({
   query: string;
   onChange: (query: string) => void;
   onCommit: (save: (query: string) => void) => void;
-  loading: boolean;
-  results?: Track[];
-  error?: string;
-  onSelect: (track: Track, tracks: Track[]) => void;
+  onSelect: (track: Track, tracks: Track[], options?: { startPosition?: number }) => void;
   onArtist?: (artist: { artist: string; artist_id?: string }) => void;
   onAlbum?: (id: string) => void;
-  onPlaylist?: (id: string) => void;
+  onPlaylist?: (id: string, preview?: PlaylistDetail) => void;
 }) {
   const openSongMenu = useSongMenu();
   const [history, setHistory] = useState(loadHistory);
   const [draft, setDraft] = useState(query);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [preview, setPreview] = useState<Track[]>([]);
+  const [subtitles, setSubtitles] = useState<Record<string, string>>({});
   const [artists, setArtists] = useState<CatalogArtist[]>([]);
   const [albums, setAlbums] = useState<CatalogAlbum[]>([]);
   const [playlists, setPlaylists] = useState<CatalogPlaylist[]>([]);
   const [searching, setSearching] = useState(false);
   const [failed, setFailed] = useState(false);
-  const [tracksFailed, setTracksFailed] = useState(false);
   const [open, setOpen] = useState(false);
   const [selected, setSelected] = useState(-1);
+  const [linkLookup, setLinkLookup] = useState<LinkLookup | null>(null);
+  const [linkRetry, setLinkRetry] = useState(0);
   const container = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const spotifyPlaybackRequest = useRef<AbortController | null>(null);
+  const musicLink = parseMusicLink(draft.trim());
+  const linkHref = musicLink?.href;
+  const playlistID = musicLink ? youtubePlaylistID(musicLink) : undefined;
+  const isLink = Boolean(musicLink);
+  const currentLink = linkLookup?.href === linkHref ? linkLookup : null;
+  const linkedTrack = currentLink?.track;
+  const linkedPlaylist = currentLink?.playlist;
+  const isSearching = isLink ? !currentLink || currentLink.pending === true : searching;
+  const hasFailed = isLink ? currentLink?.failed === true : failed;
 
   useEffect(() => { setDraft(query); }, [query]);
+  useEffect(() => () => spotifyPlaybackRequest.current?.abort(), [draft]);
+  useEffect(() => {
+    if (open || !spotifyPlaybackRequest.current) return;
+    spotifyPlaybackRequest.current.abort();
+    setLinkLookup((current) => current?.track ? { href: current.href, track: current.track } : null);
+  }, [open]);
+  useEffect(() => {
+    if (!open || !linkHref || linkedTrack || linkedPlaylist) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      setLinkLookup(null);
+      const lookup = playlistID
+        ? Music.playlist(playlistID).then((playlist) => playlist && { href: linkHref, playlist })
+        : Music.lookupLink(linkHref).then((track) => track && { href: linkHref, track });
+      void lookup.then((result) => {
+        if (!active) return;
+        if (!result) throw new Error("Music link returned no result");
+        setLinkLookup(result);
+        setSelected(0);
+      }).catch(() => {
+        if (active) setLinkLookup({ href: linkHref, failed: true });
+      });
+    }, 180);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [open, draft, linkHref, playlistID, linkedTrack, linkedPlaylist, linkRetry]);
   useEffect(() => {
     const clear = () => { setHistory([]); setSelected(-1); };
     window.addEventListener(historyCleared, clear);
@@ -141,89 +204,49 @@ export function SearchBox({
 
   useEffect(() => {
     const trimmed = draft.trim();
-    if (!open || !trimmed) {
-      setSuggestions([]);
-      setPreview([]);
-      setArtists([]);
-      setAlbums([]);
-      setPlaylists([]);
-      setSearching(false);
-      setFailed(false);
-      setTracksFailed(false);
-      return;
-    }
+    const cached = open && trimmed && !isLink ? peekSearchSuggest(trimmed) : null;
+    setSuggestions((cached?.suggestions || []).slice(0, 6));
+    setPreview(cached?.tracks || []);
+    setSubtitles(Object.fromEntries((cached?.trackSubtitles || []).map(({ trackId, subtitle }) => [trackId, subtitle])));
+    setArtists(cached?.artists || []);
+    setAlbums(cached?.albums || []);
+    setPlaylists(cached?.playlists || []);
+    setSelected(-1);
+    setFailed(false);
+    setSearching(Boolean(open && trimmed && !isLink && !cached));
+    if (!open || !trimmed || isLink || cached) return;
     let active = true;
-    const isLink = supportedMusicLink(trimmed);
-    const cached = !isLink ? peekSearchSuggest(trimmed) : null;
-    if (cached) {
-      setSuggestions(cached.suggestions);
-      setPreview(cached.preview);
-      setArtists(cached.artists);
-      setAlbums(cached.albums);
-      setPlaylists(cached.playlists);
-      setFailed(cached.failed);
-      setTracksFailed(cached.tracksFailed);
-      setSearching(false);
-      setSelected(-1);
-    } else {
-      setSuggestions([]);
-      setPreview([]);
-      setArtists([]);
-      setAlbums([]);
-      setPlaylists([]);
-      setSearching(true);
-      setFailed(false);
-      setTracksFailed(false);
-    }
     const timer = window.setTimeout(() => {
-      if (isLink) {
-        void Music.resolveLink(trimmed).then((track) => {
-          if (!active) return;
-          setPreview(track ? [track] : []);
-          setSelected(-1);
-          setFailed(false);
-          setTracksFailed(false);
-          setSearching(false);
-        }).catch(() => {
-          if (!active) return;
-          setTracksFailed(true);
-          setFailed(true);
-          setSearching(false);
-        });
-        return;
-      }
       void loadSearchSuggest(trimmed).then((entry) => {
         if (!active) return;
-        setSuggestions(entry.suggestions);
-        setPreview(entry.preview);
-        setArtists(entry.artists);
-        setAlbums(entry.albums);
-        setPlaylists(entry.playlists);
-        setFailed(entry.failed);
-        setTracksFailed(entry.tracksFailed);
+        setSuggestions((entry.suggestions || []).slice(0, 6));
+        setPreview(entry.tracks || []);
+        setSubtitles(Object.fromEntries((entry.trackSubtitles || []).map(({ trackId, subtitle }) => [trackId, subtitle])));
+        setArtists(entry.artists || []);
+        setAlbums(entry.albums || []);
+        setPlaylists(entry.playlists || []);
         setSelected(-1);
-        setSearching(false);
       }).catch(() => {
-        if (!active) return;
-        setFailed(true);
-        setSearching(false);
+        if (active) setFailed(true);
+      }).finally(() => {
+        if (active) setSearching(false);
       });
-    }, cached ? 0 : 180);
+    }, 180);
     return () => {
       active = false;
       window.clearTimeout(timer);
     };
-  }, [draft, open]);
+  }, [draft, open, isLink]);
 
   const showHistory = open && !draft.trim();
-  const showSuggestions = open && Boolean(draft.trim());
-  const showPanel = open && (showSuggestions || history.length > 0);
+  const showSuggestions = open && Boolean(draft.trim()) && (!isLink || isSearching || hasFailed || Boolean(linkedTrack || linkedPlaylist));
+  const showPanel = open && (showSuggestions || (!draft.trim() && history.length > 0));
 
-  const suggestionItems = suggestions;
-  const previewItems = preview.slice(0, 15);
-  const artistItems = artists;
-  const playlistItems = playlists;
-  const albumItems = albums;
+  const suggestionItems = isLink ? [] : suggestions;
+  const previewItems = isLink ? (linkedTrack ? [linkedTrack] : []) : preview.slice(0, 15);
+  const artistItems = isLink ? [] : artists;
+  const playlistItems = isLink ? (linkedPlaylist ? [linkedPlaylist] : []) : playlists;
+  const albumItems = isLink ? [] : albums;
 
   const count = showHistory ? history.length : suggestionItems.length + previewItems.length + artistItems.length + playlistItems.length + albumItems.length;
   const activeIndex = selected >= 0 && selected < count ? selected : -1;
@@ -243,6 +266,44 @@ export function SearchBox({
     setOpen(false);
     setSelected(-1);
     input.current?.blur();
+  };
+
+  const selectTrack = (track: Track, link?: URL) => {
+    if (!link) save(draft);
+    onSelect(track, link ? [track] : preview, link ? { startPosition: linkStartPosition(link) } : undefined);
+    setOpen(false);
+    setSelected(-1);
+    if (link) input.current?.blur();
+  };
+
+  const playSpotifyLink = (link: URL, spotifyTrack: Track) => {
+    spotifyPlaybackRequest.current?.abort();
+    const request = new AbortController();
+    spotifyPlaybackRequest.current = request;
+    setLinkLookup({ href: link.href, track: spotifyTrack, pending: true });
+    void Music.resolveLink(link.href).then((track) => {
+      if (request.signal.aborted) return;
+      if (!track) throw new Error("Song link returned no track");
+      setLinkLookup({ href: link.href, track: spotifyTrack });
+      selectTrack(track, link);
+    }).catch(() => {
+      if (!request.signal.aborted) setLinkLookup({ href: link.href, track: spotifyTrack, failed: true });
+    }).finally(() => {
+      if (spotifyPlaybackRequest.current === request) spotifyPlaybackRequest.current = null;
+    });
+  };
+
+  const selectPreview = (track: Track) => {
+    if (isSearching && musicLink) return;
+    if (musicLink && track.id.startsWith("spotify:")) playSpotifyLink(musicLink, track);
+    else selectTrack(track, musicLink || undefined);
+  };
+
+  const selectPlaylist = (playlist: CatalogPlaylist) => {
+    onPlaylist?.(playlist.id, linkedPlaylist?.id === playlist.id ? linkedPlaylist : undefined);
+    setOpen(false);
+    setSelected(-1);
+    if (linkedPlaylist) input.current?.blur();
   };
 
   return (
@@ -265,24 +326,27 @@ export function SearchBox({
         }}
         onSubmit={(event) => {
           event.preventDefault();
-          if (showHistory && activeIndex >= 0 && activeIndex < history.length) {
+          if (musicLink) {
+            if (!open) setOpen(true);
+            else if (linkedTrack) selectPreview(linkedTrack);
+            else if (linkedPlaylist) selectPlaylist(linkedPlaylist);
+            else if (hasFailed) {
+              setLinkLookup(null);
+              setLinkRetry((value) => value + 1);
+            }
+          } else if (showHistory && activeIndex >= 0 && activeIndex < history.length) {
             commitQuery(history[activeIndex]);
           } else if (showSuggestions && activeIndex >= 0 && activeIndex < suggestionItems.length) {
             commitQuery(suggestionItems[activeIndex]);
           } else if (showSuggestions && activeIndex >= suggestionItems.length && activeIndex < suggestionItems.length + previewItems.length) {
-            save(draft);
-            onSelect(previewItems[activeIndex - suggestionItems.length], preview);
-            setOpen(false);
-            setSelected(-1);
+            selectPreview(previewItems[activeIndex - suggestionItems.length]);
           } else if (showSuggestions && activeIndex >= suggestionItems.length + previewItems.length && activeIndex < suggestionItems.length + previewItems.length + artistItems.length) {
             const artist = artistItems[activeIndex - suggestionItems.length - previewItems.length];
             if (artist) onArtist?.({ artist: artist.name, artist_id: artist.id });
             setOpen(false);
             setSelected(-1);
           } else if (showSuggestions && activeIndex >= suggestionItems.length + previewItems.length + artistItems.length && activeIndex < suggestionItems.length + previewItems.length + artistItems.length + playlistItems.length) {
-            onPlaylist?.(playlistItems[activeIndex - suggestionItems.length - previewItems.length - artistItems.length].id);
-            setOpen(false);
-            setSelected(-1);
+            selectPlaylist(playlistItems[activeIndex - suggestionItems.length - previewItems.length - artistItems.length]);
           } else if (showSuggestions && activeIndex >= 0 && albumItems[activeIndex - suggestionItems.length - previewItems.length - artistItems.length - playlistItems.length]) {
             onAlbum?.(albumItems[activeIndex - suggestionItems.length - previewItems.length - artistItems.length - playlistItems.length].id);
             setOpen(false);
@@ -307,9 +371,10 @@ export function SearchBox({
           value={draft}
           onFocus={(event) => { if (event.relatedTarget) setOpen(true); }}
           onChange={(event) => {
+            spotifyPlaybackRequest.current?.abort();
+            setLinkLookup(null);
             setSelected(-1);
             setOpen(true);
-            setSearching(Boolean(event.target.value.trim()));
             setDraft(event.target.value);
           }}
           onKeyDown={(event) => {
@@ -343,6 +408,7 @@ export function SearchBox({
             onPointerDown={(event) => event.preventDefault()}
             onClick={() => {
               input.current?.focus();
+              setLinkLookup(null);
               setDraft("");
               if (query) onChange("");
               setOpen(true);
@@ -359,7 +425,8 @@ export function SearchBox({
             ref={list}
             id="search-history"
             role="listbox"
-            aria-label={showHistory ? "Recent searches" : "Search suggestions"}
+            aria-label={showHistory ? "Recent searches" : playlistID ? "Playlist link result" : isLink ? "Song link result" : "Search suggestions"}
+            aria-busy={isSearching || undefined}
           >
             {showHistory ? (
               <div className="search-dropdown-section">
@@ -417,7 +484,7 @@ export function SearchBox({
               </div>
             ) : (
               <div className="search-dropdown-section">
-                {searching && !suggestionItems.length && !artistItems.length && !preview.length && !playlists.length && !albums.length && (
+                {isSearching && !suggestionItems.length && !artistItems.length && !previewItems.length && !playlistItems.length && !albumItems.length && (
                   <SearchSkeleton />
                 )}
                 {suggestionItems.length > 0 && <div className="search-dropdown-header">Suggestions</div>}
@@ -457,11 +524,11 @@ export function SearchBox({
                       aria-selected={activeIndex === optionIndex}
                       onPointerMove={() => setSelected(optionIndex)}
                     >
-                      <div role="button" tabIndex={0} aria-label={`Play ${track.title}`} className="search-result-select" onPointerDown={(event) => event.preventDefault()} onClick={() => { save(draft); onSelect(track, preview); setOpen(false); setSelected(-1); }} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); save(draft); onSelect(track, preview); setOpen(false); setSelected(-1); } }}>
+                      <div role="button" tabIndex={0} aria-label={`Play ${track.title}`} aria-disabled={(isLink && isSearching) || undefined} className="search-result-select" onPointerDown={(event) => event.preventDefault()} onClick={() => selectPreview(track)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); selectPreview(track); } }}>
                         <span className="search-result-cover"><Artwork src={track.album_art_url} size={48} /><span className="quick-pick-play-overlay" aria-hidden="true"><Play size={16} fill="currentColor" /></span></span>
                         <span className="search-result-info">
                           <strong className="song-menu-title" onContextMenu={(event) => openSongMenu(event, track)}><span className="explicit-title"><ExplicitBadge explicit={track.is_explicit} /><MarqueeText>{track.title}</MarqueeText></span></strong>
-                          <span className="search-result-artist"><MarqueeText><ArtistLinks track={track} onOpen={(artist) => { onArtist?.({ artist: artist.artist, artist_id: artist.artist_id }); setOpen(false); setSelected(-1); }} /></MarqueeText></span>
+                          <span className="search-result-artist"><MarqueeText><SearchTrackMetadata track={track} subtitle={subtitles[track.id]} onArtist={(artist) => { onArtist?.(artist); setOpen(false); setSelected(-1); }} /></MarqueeText></span>
                         </span>
                       </div>
                     </div>
@@ -481,7 +548,7 @@ export function SearchBox({
                 {playlistItems.map((item, index) => {
                   const optionIndex = suggestionItems.length + previewItems.length + artistItems.length + index;
                   return <div className={`search-result ${activeIndex === optionIndex ? "selected" : ""}`} key={item.id} id={`search-option-${optionIndex}`} data-search-index={optionIndex} role="option" aria-selected={activeIndex === optionIndex} onPointerMove={() => setSelected(optionIndex)}>
-                    <button type="button" className="search-result-select" onPointerDown={(event) => event.preventDefault()} onClick={() => { onPlaylist?.(item.id); setOpen(false); setSelected(-1); }}>
+                    <button type="button" className="search-result-select" onPointerDown={(event) => event.preventDefault()} onClick={() => selectPlaylist(item)}>
                       <span className="search-result-cover"><Artwork src={item.artwork_url} size={48} /></span><span className="search-result-info"><strong><MarqueeText>{item.title}</MarqueeText></strong><small><MarqueeText>{item.author || "Playlist"}</MarqueeText></small></span>
                     </button>
                   </div>;
@@ -495,9 +562,9 @@ export function SearchBox({
                     </button>
                   </div>;
                 })}
-                <PlayerAlert message={tracksFailed && suggestionItems.length > 0 ? "couldn't load the songs" : !searching && failed && !suggestionItems.length && !artistItems.length && !preview.length && !playlists.length && !albums.length ? "couldn't search right now. try again" : ""} onDismiss={() => {}} />
-                {!searching && !suggestionItems.length && !artistItems.length && !preview.length && !playlists.length && !albums.length && (
-                  !failed && <p className="search-dropdown-message">no results found</p>
+                <PlayerAlert message={!isSearching && hasFailed ? (linkedTrack ? "couldn't play this song" : playlistID ? "couldn't load this playlist" : isLink ? "couldn't open this song link" : "couldn't search right now. try again") : ""} onDismiss={() => {}} />
+                {!isSearching && !suggestionItems.length && !artistItems.length && !previewItems.length && !playlistItems.length && !albumItems.length && (
+                  !hasFailed && <p className="search-dropdown-message">no results found</p>
                 )}
               </div>
             )}

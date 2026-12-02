@@ -2,7 +2,7 @@ import { WindowCaption } from "./shared/WindowCaption";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, LockKeyhole, LockKeyholeOpen, PanelRight, Play } from "lucide-react";
 import { HomeIcon } from "../../shared/ui/icons";
-import { IslandWindow, MiniWindow, Music, TrayControl, events, type CatalogAlbum, type CatalogArtist, type CatalogPlaylist, type Track } from "../../mygo";
+import { IslandWindow, MiniWindow, Music, TrayControl, events, type PlaylistDetail, type Track } from "../../mygo";
 import { IconButton } from "../../shared/ui/IconButton";
 import { Tooltip } from "../../shared/ui/Tooltip";
 import { Connection } from "../connection/Connection";
@@ -15,8 +15,6 @@ import { NowArtwork } from "./playback/NowArtwork";
 import { FullscreenPlayer } from "./playback/FullscreenPlayer";
 import { PlayerBar } from "./playback/PlayerBar";
 import { SearchBox } from "./search/SearchBox";
-import type { SearchCategory } from "./search/SearchResults";
-import { loadSearchPage, peekSearchPage } from "./search/searchCache";
 import type { MiniState } from "./mini/MiniPlayer";
 import { Shortcuts } from "./shared/Shortcuts";
 import { Welcome, shouldShowWelcome } from "./shared/Welcome";
@@ -37,11 +35,20 @@ import { SongMenuProvider, SongMenuTarget } from "./shared/SongMenu";
 import { Downloads } from "./downloads/Downloads";
 import { useDownloads } from "./downloads/useDownloads";
 import { watchAccountCards } from "../accounts/shared/accountCards";
-type Page = { view: "home" | "search" | "mix" | "lyrics" | "artist" | "liked" | "playlist" | "album" | "downloads"; albumId?: string; query?: string; category?: SearchCategory; mix?: Track; artist?: { artist: string; artist_id?: string }; playlistId?: string };
+type Page = { view: "home" | "search" | "mix" | "lyrics" | "artist" | "liked" | "playlist" | "album" | "downloads"; albumId?: string; query?: string; searchParams?: string; mix?: Track; artist?: { artist: string; artist_id?: string }; playlistId?: string };
 const LAST_PAGE_KEY = "wisewave-last-page";
 const loadSettings = () => import("../settings/Settings");
 const Settings = lazy(() => loadSettings().then((module) => ({ default: module.Settings })));
 const preloadSettings = () => { void loadSettings().catch((error) => console.warn("Could not preload settings", error)); };
+const PlayerSearch = memo(SearchBox);
+const PlayerLibrary = memo(Library);
+const DownloadsPage = memo(Downloads);
+const AlbumPage = memo(Album);
+const CollectionPage = memo(Collection);
+const CatalogPlaylistPage = memo(CatalogPlaylistView);
+const ArtistPage = memo(Artist);
+const NowPlayingArtwork = memo(NowArtwork);
+const NowPlayingArtist = memo(ArtistAbout);
 
 function readLastPage(): { page: Page; scroll: number } {
   const fallback: { page: Page; scroll: number } = { page: { view: "home" }, scroll: 0 };
@@ -54,7 +61,7 @@ function readLastPage(): { page: Page; scroll: number } {
     if (page.view === "playlist" && typeof page.playlistId !== "string") return fallback;
     if (page.view === "artist" && typeof page.artist?.artist !== "string") return fallback;
     if (page.view === "mix" && (typeof page.mix?.id !== "string" || typeof page.mix?.artist !== "string" || typeof page.mix?.album_art_url !== "string")) return fallback;
-    if (page.category && !["All", "Tracks", "Albums", "Artists", "Playlists"].includes(page.category)) delete page.category;
+    if (typeof page.searchParams !== "string" || page.searchParams.length > 512) delete page.searchParams;
     return { page, scroll: Number.isFinite(saved.scroll) ? Math.max(0, saved.scroll) : 0 };
   } catch { return fallback; }
 }
@@ -110,6 +117,7 @@ export function Player() {
   }, []);
   const library = useLibrary();
   const downloads = useDownloads();
+  const downloadingCount = useMemo(() => downloads.jobs.filter((job) => job.status !== "failed").length, [downloads.jobs]);
   const savedTrackIds = useMemo(() => {
     const ids = new Set<string>();
     for (const track of library.liked) ids.add(track.id);
@@ -180,32 +188,46 @@ export function Player() {
     window.addEventListener("pagehide", save);
     return () => { window.clearTimeout(timer); viewport.removeEventListener("scroll", onScroll); window.removeEventListener("pagehide", save); };
   }, [page, pageIndex]);
-  const goHistory = (index: number) => {
+  const goHistory = useCallback((index: number) => {
     if (index < 0 || index >= pages.length || index === pageIndex) return;
     scrollPositions.current[pageIndex] = homeRef.current?.scrollTop ?? 0;
     setPageIndex(index);
-  };
-  const navigate = (next: typeof page) => {
+  }, [pageIndex, pages.length]);
+  const navigate = useCallback((next: Page) => {
     if (page.view === next.view && page.query === next.query && page.mix?.id === next.mix?.id && page.artist?.artist_id === next.artist?.artist_id && page.artist?.artist === next.artist?.artist && page.playlistId === next.playlistId && page.albumId === next.albumId) return;
     scrollPositions.current[pageIndex] = homeRef.current?.scrollTop ?? 0;
     scrollPositions.current = [...scrollPositions.current.slice(0, pageIndex + 1), 0];
     setPages((previous) => [...previous.slice(0, pageIndex + 1), next]);
     setPageIndex(pageIndex + 1);
-  };
-  const search = (value: string) => {
+  }, [page, pageIndex]);
+  const search = useCallback((value: string) => {
     const next = value ? { view: "search" as const, query: value } : { view: "home" as const };
     navigate(next);
-  };
-  const setSearchCategory = (category: SearchCategory) => {
-    setPages((previous) => previous.map((entry, index) => index === pageIndex ? { ...entry, category } : entry));
+  }, [navigate]);
+  const setSearchCategory = (searchParams: string) => {
+    setPages((previous) => previous.map((entry, index) => index === pageIndex ? { ...entry, searchParams } : entry));
   };
   const saveSearch = useRef<(query: string) => void>(() => {});
-  const [results, setResults] = useState<Track[]>([]);
-  const [albumResults, setAlbumResults] = useState<CatalogAlbum[]>([]);
-  const [artistResults, setArtistResults] = useState<CatalogArtist[]>([]);
-  const [playlistResults, setPlaylistResults] = useState<CatalogPlaylist[]>([]);
-  const [searchLoading, setSearchLoading] = useState(false);
-  const [searchError, setSearchError] = useState("");
+  const bindSearchCommit = useCallback((save: (query: string) => void) => { saveSearch.current = save; }, []);
+  const openArtist = useCallback((artist: NonNullable<Page["artist"]>) => navigate({ view: "artist", artist }), [navigate]);
+  const openAlbum = useCallback((albumId: string) => navigate({ view: "album", albumId }), [navigate]);
+  const [playlistPreview, setPlaylistPreview] = useState<PlaylistDetail>();
+  const openCatalogPlaylist = useCallback((playlistId: string, preview?: PlaylistDetail) => {
+    setPlaylistPreview(preview);
+    navigate({ view: "playlist", playlistId });
+  }, [navigate]);
+  const openLibrary = useCallback((id: string) => {
+    if (id === "liked") navigate({ view: "liked" });
+    else if (id === "downloads") navigate({ view: "downloads" });
+    else navigate({ view: "playlist", playlistId: id });
+  }, [navigate]);
+  const createLibraryPlaylist = useCallback((name: string, description: string, cover?: string) => {
+    const playlist = library.create(name, description, cover);
+    navigate({ view: "playlist", playlistId: playlist.id });
+  }, [library.create, navigate]);
+  const goBack = useCallback(() => pageIndex > 0 ? goHistory(pageIndex - 1) : navigate({ view: "home" }), [pageIndex, goHistory, navigate]);
+  const openMediaViewer = useCallback(() => setMediaViewer(true), []);
+  const selectedPlaylist = useMemo(() => library.playlists.find((item) => item.id === page.playlistId), [library.playlists, page.playlistId]);
   const lyricsOpen = page.view === "lyrics";
   const toggleLyrics = () => {
     if (lyricsOpen) {
@@ -232,7 +254,8 @@ export function Player() {
   miniActions.current = { previous: music.previous, next: music.next, toggle: music.toggle, shuffle: music.shuffle, repeat: music.cycleRepeat, mute: music.toggleMute, seek: music.seek, volume: music.changeVolume, like: () => {
     if (music.track) library.toggleLike(music.track, (notice) => miniChannel.current?.postMessage({ type: "library-added", notice }));
   } };
-  const isLiked = Boolean(music.track && library.liked.some((item) => item.id === music.track?.id));
+  const currentTrackID = music.track?.id;
+  const isLiked = useMemo(() => currentTrackID !== undefined && library.liked.some((item) => item.id === currentTrackID), [currentTrackID, library.liked]);
   const miniState: MiniState = { track: music.track, playing: music.playing, position: music.position, duration: music.duration, volume: music.volume, muted: music.muted, hasPrevious: Boolean(music.track), hasNext: Boolean(music.track && (music.queue.length || music.upNext.length || music.repeatMode === "queue" || music.autoplay)), canShuffle: !music.trackLoading && (music.queue.length > 1 || music.upNext.length > 1), liked: isLiked };
   const stateRef = useRef(miniState);
   stateRef.current = miniState;
@@ -313,58 +336,26 @@ export function Player() {
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
   });
-  useEffect(() => {
-    const q = query.trim();
-    if (!q) { setResults([]); setAlbumResults([]); setArtistResults([]); setPlaylistResults([]); setSearchLoading(false); setSearchError(""); return; }
-    const cached = peekSearchPage(q);
-    if (cached && (cached.tracks.length || cached.albums.length || cached.artists.length || cached.playlists.length)) {
-      setResults(cached.tracks);
-      setAlbumResults(cached.albums);
-      setArtistResults(cached.artists);
-      setPlaylistResults(cached.playlists);
-      setSearchError(cached.error);
-      setSearchLoading(false);
-    } else {
-      setSearchLoading(true);
-      setSearchError("");
-    }
-    let active = true;
-    const timer = window.setTimeout(() => {
-      void loadSearchPage(q).then((entry) => {
-        if (!active) return;
-        setResults(entry.tracks);
-        setAlbumResults(entry.albums);
-        setArtistResults(entry.artists);
-        setPlaylistResults(entry.playlists);
-        setSearchError(entry.error);
-      }).finally(() => { if (active) setSearchLoading(false); });
-    }, cached ? 0 : 350);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [query]);
   return <PlaylistMenuProvider playlists={library.playlists} onEdit={library.edit} onDelete={(playlist) => { library.removePlaylist(playlist.id); if (page.view === "playlist" && page.playlistId === playlist.id) navigate({ view: "home" }); }} onPlay={(playlist) => { if (playlist.tracks.length) music.play(playlist.tracks[0], playlist.tracks, { collection: true }); }} onQueue={(playlist) => music.setQueue((items) => [...items, ...playlist.tracks.filter((track, index, tracks) => !items.some((item) => item.id === track.id) && tracks.findIndex((item) => item.id === track.id) === index)])}><SongMenuProvider onDownload={downloads.download} onDeleteDownload={async (track) => { if (!await downloads.remove(track)) music.setError("couldn’t delete this download. try again"); }} downloadState={downloads.state} liked={library.liked} playlists={library.playlists} onLike={library.toggleLike} onAdd={library.add} onCreateAndAdd={(name, description, track, cover) => library.create(name, description, cover, track)} onRemove={library.remove} onRemoveQueue={(index, track) => music.setQueue((items) => items[index]?.id === track.id ? items.filter((_, itemIndex) => itemIndex !== index) : items)} onQueue={(track) => music.setQueue((items) => items.some((item) => item.id === track.id) ? items : [...items, track])} onArtist={(track) => navigate({ view: "artist", artist: { artist: track.artist, artist_id: track.artist_id } })} onAlbum={(id) => navigate({ view: "album", albumId: id })} onRadio={(track) => { const request = ++mixRequestRef.current; const current = currentTrackRef.current; void loadMix(track).then((tracks) => { if (request === mixRequestRef.current && currentTrackRef.current === current && tracks.length) music.play(tracks[0], tracks, { collection: true }); }).catch(() => { if (request === mixRequestRef.current) music.setError("couldn’t load this mix"); }); }} onError={music.setError}><>
     {fullscreen && <FullscreenPlayer music={music} onClose={closeFullscreen} liked={isLiked} onLike={() => { if (music.track) library.toggleLike(music.track); }} />}
     <PlayerSurface suspended={fullscreen}>
     <header className="topbar">
       <div className="history-controls"><IconButton label="Go back" disabled={pageIndex === 0} onClick={() => goHistory(pageIndex - 1)}><ChevronLeft /></IconButton><IconButton label="Go forward" disabled={pageIndex >= pages.length - 1} onClick={() => goHistory(pageIndex + 1)}><ChevronRight /></IconButton></div>
-      <div className="search-area"><Tooltip label="Home"><button className="home-button" type="button" aria-label="Home" onClick={() => navigate({ view: "home" })}><HomeIcon className="home-icon" /></button></Tooltip><SearchBox onArtist={(artist) => navigate({ view: "artist", artist })} onAlbum={(albumId) => navigate({ view: "album", albumId })} onPlaylist={(playlistId) => navigate({ view: "playlist", playlistId })} results={results} loading={searchLoading} error={searchError} onSelect={(track, tracks) => music.play(track, tracks)} query={query} onChange={search} onCommit={(save) => { saveSearch.current = save; }} /></div>
+      <div className="search-area"><Tooltip label="Home"><button className="home-button" type="button" aria-label="Home" onClick={() => navigate({ view: "home" })}><HomeIcon className="home-icon" /></button></Tooltip><PlayerSearch onArtist={openArtist} onAlbum={openAlbum} onPlaylist={openCatalogPlaylist} onSelect={music.play} query={query} onChange={search} onCommit={bindSearchCommit} /></div>
       <div className="top-spacer"><Connection music={music} /><Tooltip label={music.privateListening ? "Private listening on" : "Private listening off"}><button className="privacy-trigger" type="button" aria-label={music.privateListening ? "Private listening on. Show activity on Discord" : "Private listening off. Hide activity on Discord"} aria-pressed={music.privateListening} onClick={music.togglePrivateListening}>{music.privateListening ? <LockKeyhole size={20} /> : <LockKeyholeOpen size={20} />}</button></Tooltip><Tooltip label="Settings"><button className="settings-trigger" type="button" aria-label="Settings" aria-pressed={settingsOpen} onPointerEnter={preloadSettings} onFocus={preloadSettings} onClick={() => { setSettingsClicks((value) => value + 1); setSettingsOpen(true); }}><SettingsLottieIcon clicks={settingsClicks} /></button></Tooltip></div>
       <WindowCaption blocked={fullscreen || settingsOpen || mediaViewer || shortcutsOpen || welcomeOpen} />
     </header>
     <div className="workspace">
-      <><Library downloadCount={downloads.saved.length} downloadingCount={downloads.jobs.filter((job) => job.status !== "failed").length} width={libraryWidth} snapCollapsed={librarySnapCollapsed} resizing={libraryResizing} liked={library.liked} playlists={library.playlists} active={page.playlistId || page.view} onOpen={(id) => {
-        if (id === "liked") navigate({ view: "liked" });
-        else if (id === "downloads") navigate({ view: "downloads" });
-        else navigate({ view: "playlist", playlistId: id });
-      }} onCreate={(name, description, cover) => { const playlist = library.create(name, description, cover); navigate({ view: "playlist", playlistId: playlist.id }); }} /><ResizeHandle label="library sidebar" min={280} max={420} value={libraryWidth} onChange={setLibraryWidth} onDraggingChange={setLibraryResizing} snapCollapsed={librarySnapCollapsed} onSnapChange={setLibrarySnapCollapsed} /></>
+      <><PlayerLibrary downloadCount={downloads.saved.length} downloadingCount={downloadingCount} width={libraryWidth} snapCollapsed={librarySnapCollapsed} resizing={libraryResizing} liked={library.liked} playlists={library.playlists} active={page.playlistId || page.view} onOpen={openLibrary} onCreate={createLibraryPlaylist} /><ResizeHandle label="library sidebar" min={280} max={420} value={libraryWidth} onChange={setLibraryWidth} onDraggingChange={setLibraryResizing} snapCollapsed={librarySnapCollapsed} onSnapChange={setLibrarySnapCollapsed} /></>
       <section ref={homeRef} className="home-view player-scroll">
-        {page.view === "downloads" ? <Downloads saved={downloads.saved} jobs={downloads.jobs} loading={downloads.loading} error={downloads.error} onReload={downloads.reload} onRetry={downloads.download} onPlay={music.play} onArtist={(artist) => navigate({ view: "artist", artist })} current={music.track} playing={music.playing} /> : page.view === "album" && page.albumId ? <Album id={page.albumId} onBack={() => pageIndex > 0 ? goHistory(pageIndex - 1) : navigate({ view: "home" })} onPlay={music.play} onArtist={(artist) => navigate({ view: "artist", artist })} current={music.track} playing={music.playing} /> : page.view === "liked" || (page.view === "playlist" && library.playlists.some((item) => item.id === page.playlistId)) ? <Collection onBack={() => pageIndex > 0 ? goHistory(pageIndex - 1) : navigate({ view: "home" })} key={page.playlistId || page.view} kind={page.view === "liked" ? "liked" : "playlist"} playlist={library.playlists.find((item) => item.id === page.playlistId)} onArtist={(artist) => navigate({ view: "artist", artist })} onAlbum={(albumId) => navigate({ view: "album", albumId })} onAddTrack={library.add} savedTrackIds={savedTrackIds} tracks={page.view === "liked" ? library.liked : library.playlists.find((item) => item.id === page.playlistId)?.tracks || []} onPlay={music.play} current={music.track} playing={music.playing} /> : page.view === "playlist" && page.playlistId ? <CatalogPlaylistView id={page.playlistId} onBack={() => pageIndex > 0 ? goHistory(pageIndex - 1) : navigate({ view: "home" })} onPlay={music.play} onArtist={(artist) => navigate({ view: "artist", artist })} current={music.track} playing={music.playing} /> : page.view === "artist" && page.artist ? <Artist key={page.artist.artist_id || page.artist.artist} id={page.artist.artist_id || ""} name={page.artist.artist} onBack={() => pageIndex > 0 ? goHistory(pageIndex - 1) : navigate({ view: "home" })} onPlay={music.play} onArtist={(artist) => navigate({ view: "artist", artist })} onAlbum={(albumId) => navigate({ view: "album", albumId })} current={music.track} playing={music.playing} /> : lyricsOpen && music.track ? <Lyrics credit={music.lyricsCredit} seekVersion={music.seekVersion} lines={music.lyrics} plain={music.plainLyrics} loading={music.lyricsLoading} position={music.position} duration={music.duration} playing={music.lyricsPlaying && !fullscreen} track={music.track} onSeek={music.seek} /> : <Feed history={music.history} popular={music.popular} forYou={music.forYou} searchResults={results} albumResults={albumResults} artistResults={artistResults} playlistResults={playlistResults} searchLoading={searchLoading} searchError={searchError} searchQuery={query.trim()} searchCategory={page.category || "All"} onSearchCategory={setSearchCategory} onPlay={(track, tracks, options) => { if (query.trim()) saveSearch.current(query); music.play(track, tracks, options); }} mix={page.view === "mix" ? page.mix || null : null} onMix={(mix) => navigate(mix ? { view: "mix", mix } : { view: "home" })} onBack={() => pageIndex > 0 ? goHistory(pageIndex - 1) : navigate({ view: "home" })} onArtist={(artist) => { if (query.trim()) saveSearch.current(query); navigate({ view: "artist", artist }); }} onAlbum={(albumId) => { if (query.trim()) saveSearch.current(query); navigate({ view: "album", albumId }); }} onPlaylist={(playlistId) => { if (query.trim()) saveSearch.current(query); navigate({ view: "playlist", playlistId }); }} liked={library.liked} playlists={library.playlists} onLike={library.toggleLike} onAdd={library.add} current={music.track} playing={music.playing} queue={music.queue} onQueue={(track) => { if (query.trim()) saveSearch.current(query); music.setQueue((items) => items.some((item) => item.id === track.id) ? items : [...items, track]); }} />}
+        {page.view === "downloads" ? <DownloadsPage saved={downloads.saved} jobs={downloads.jobs} loading={downloads.loading} error={downloads.error} onReload={downloads.reload} onRetry={downloads.download} onPlay={music.play} onArtist={openArtist} current={music.track} playing={music.playing} /> : page.view === "album" && page.albumId ? <AlbumPage id={page.albumId} onBack={goBack} onPlay={music.play} onArtist={openArtist} current={music.track} playing={music.playing} /> : page.view === "liked" || (page.view === "playlist" && selectedPlaylist) ? <CollectionPage onBack={goBack} key={page.playlistId || page.view} kind={page.view === "liked" ? "liked" : "playlist"} playlist={selectedPlaylist} onArtist={openArtist} onAlbum={openAlbum} onAddTrack={library.add} savedTrackIds={savedTrackIds} tracks={page.view === "liked" ? library.liked : selectedPlaylist?.tracks || []} onPlay={music.play} current={music.track} playing={music.playing} /> : page.view === "playlist" && page.playlistId ? <CatalogPlaylistPage id={page.playlistId} initialData={playlistPreview?.id === page.playlistId ? playlistPreview : undefined} onBack={goBack} onPlay={music.play} onArtist={openArtist} current={music.track} playing={music.playing} /> : page.view === "artist" && page.artist ? <ArtistPage key={page.artist.artist_id || page.artist.artist} id={page.artist.artist_id || ""} name={page.artist.artist} onBack={goBack} onPlay={music.play} onArtist={openArtist} onAlbum={openAlbum} current={music.track} playing={music.playing} /> : lyricsOpen && music.track ? <Lyrics credit={music.lyricsCredit} seekVersion={music.seekVersion} lines={music.lyrics} plain={music.plainLyrics} loading={music.lyricsLoading} position={music.position} duration={music.duration} playing={music.lyricsPlaying && !fullscreen} track={music.track} onSeek={music.seek} /> : <Feed history={music.history} popular={music.popular} forYou={music.forYou} searchQuery={query.trim()} searchParams={page.searchParams || ""} onSearchCategory={setSearchCategory} onPlay={(track, tracks, options) => { if (query.trim()) saveSearch.current(query); music.play(track, tracks, options); }} mix={page.view === "mix" ? page.mix || null : null} onMix={(mix) => navigate(mix ? { view: "mix", mix } : { view: "home" })} onBack={goBack} onArtist={(artist) => { if (query.trim()) saveSearch.current(query); navigate({ view: "artist", artist }); }} onAlbum={(albumId) => { if (query.trim()) saveSearch.current(query); navigate({ view: "album", albumId }); }} onPlaylist={(playlistId) => { if (query.trim()) saveSearch.current(query); navigate({ view: "playlist", playlistId }); }} liked={library.liked} playlists={library.playlists} onLike={library.toggleLike} onAdd={library.add} current={music.track} playing={music.playing} queue={music.queue} onQueue={(track) => { if (query.trim()) saveSearch.current(query); music.setQueue((items) => items.some((item) => item.id === track.id) ? items : [...items, track]); }} />}
       </section>
       <ResizeHandle invert label="now playing sidebar" min={240} max={480} value={nowPlayingWidth} onChange={setNowPlayingWidth} onDraggingChange={setNowPlayingResizing} snapCollapsed={nowPlayingSnapCollapsed} onSnapChange={setNowPlayingSnapCollapsed} />
       <aside className={`now-playing${nowPlayingResizing ? " resizing" : ""}`} style={{ width: nowPlayingSnapCollapsed ? 0 : nowPlayingWidth }} inert={nowPlayingSnapCollapsed}>
         <div className="now-playing-content player-scroll">
           {music.track ? <div className="now-track">
             <div className="now-hero">
-              <NowArtwork track={music.track} playing={music.playing && !fullscreen} onOpen={() => setMediaViewer(true)} />
+              <NowPlayingArtwork track={music.track} playing={music.playing && !fullscreen} onOpen={openMediaViewer} />
               <div className="now-heading now-heading-overlay">
                 <IconButton label="Close now playing view" onClick={() => setNowPlayingSnapCollapsed(true)}><PanelRight size={16} /></IconButton>
                 <strong>Now playing</strong>
@@ -377,7 +368,7 @@ export function Player() {
               <ArtistLinks track={music.track} onOpen={(artist) => navigate({ view: "artist", artist })} />
             </MarqueeText>
             <div className="now-track-rest">
-              <ArtistAbout track={music.track} onArtist={(artist) => navigate({ view: "artist", artist })} />
+              <NowPlayingArtist track={music.track} onArtist={openArtist} />
             </div>
           </div> : <div className="now-heading"><IconButton label="Close now playing view" onClick={() => setNowPlayingSnapCollapsed(true)}><PanelRight size={16} /></IconButton><strong>Now playing</strong></div>}
         </div>
@@ -389,7 +380,7 @@ export function Player() {
     {welcomeOpen && <Welcome close={() => setWelcomeOpen(false)} />}
     <PlayerAlert message={downloads.error} onDismiss={downloads.clearError} />
     <PlayerAlert message={music.error || library.error} onDismiss={() => { music.setError(""); library.clearError(); }} />
-    <PlayerBar onFullscreen={openFullscreen} music={music} lyricsOpen={lyricsOpen} queueOpen={queueOpen} miniOpen={miniOpen} onLyrics={toggleLyrics} onQueue={() => setQueueOpen(!queueOpen)} onCloseQueue={() => setQueueOpen(false)} onMini={toggleMini} onArtist={(artist) => navigate({ view: "artist", artist })} onArtwork={() => setMediaViewer(true)} liked={isLiked} onLike={() => { if (music.track) library.toggleLike(music.track); }} />
+    <PlayerBar onFullscreen={openFullscreen} music={music} lyricsOpen={lyricsOpen} queueOpen={queueOpen} miniOpen={miniOpen} onLyrics={toggleLyrics} onQueue={() => setQueueOpen(!queueOpen)} onCloseQueue={() => setQueueOpen(false)} onMini={toggleMini} onArtist={openArtist} onArtwork={() => setMediaViewer(true)} liked={isLiked} onLike={() => { if (music.track) library.toggleLike(music.track); }} />
   </PlayerSurface></></SongMenuProvider></PlaylistMenuProvider>;
 }
 

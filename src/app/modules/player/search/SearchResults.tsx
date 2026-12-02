@@ -1,28 +1,21 @@
-import { useMemo } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Check, ListMusic, Play } from "lucide-react";
-import type { CatalogAlbum, CatalogArtist, CatalogPlaylist, Track } from "../../../mygo";
+import { Music, type SearchEntry, type SearchPage, type Track } from "../../../mygo";
 import { Artwork } from "../../../shared/ui/Artwork";
 import { PlayingSpectrum } from "../../../shared/ui/PlayingSpectrum";
-import { SearchSkeleton } from "./SearchSkeleton";
 import { MarqueeText } from "../../../shared/ui/MarqueeText";
-import { ArtistLinks } from "../shared/ArtistLinks";
+import { ExplicitBadge } from "../shared/ExplicitBadge";
 import { trackDurationLabel } from "../shared/trackDuration";
 import { useSongMenu } from "../shared/SongMenu";
 import { PlayerAlert } from "../shared/PlayerAlert";
-
-const CATEGORIES = ["All", "Tracks", "Albums", "Playlists", "Artists"] as const;
-export type SearchCategory = (typeof CATEGORIES)[number];
+import { SearchSkeleton } from "./SearchSkeleton";
+import { SearchTrackMetadata } from "./SearchTrackMetadata";
+import { loadSearchPage, peekSearchPage, searchPageKey } from "./searchCache";
 
 interface SearchResultsProps {
   query: string;
-  category: SearchCategory;
-  onCategory: (category: SearchCategory) => void;
-  loading?: boolean;
-  error?: string;
-  tracks: Track[];
-  albums: CatalogAlbum[];
-  artists: CatalogArtist[];
-  playlists: CatalogPlaylist[];
+  params: string;
+  onCategory: (params: string) => void;
   current: Track | null;
   playing?: boolean;
   onPlay: (track: Track, tracks: Track[]) => void;
@@ -31,308 +24,178 @@ interface SearchResultsProps {
   onPlaylist: (playlistId: string) => void;
 }
 
-export function SearchResults({
-  query,
-  category,
-  onCategory,
-  loading = false,
-  error,
-  tracks,
-  albums,
-  artists,
-  playlists,
-  current,
-  playing = false,
-  onPlay,
-  onArtist,
-  onAlbum,
-  onPlaylist,
-}: SearchResultsProps) {
-  const openSongMenu = useSongMenu();
+type LoadedPage = { key: string; page: SearchPage | null; error: string };
 
-  const bestMatch = useMemo(() => {
-    if (category !== "All" || !tracks.length) return null;
-    const top = tracks[0];
-    const words = query
-      .toLowerCase()
-      .split(/[^\p{L}\p{N}]+/u)
-      .filter(Boolean);
-    if (!words.length) return top;
-    const text = `${top.title} ${top.artist}`.toLowerCase();
-    const score = words.filter((word) => text.includes(word)).length / words.length;
-    if (score >= 0.5) return top;
-    let candidate: { track: Track; score: number } | null = null;
-    for (const track of tracks) {
-      const trackText = `${track.title} ${track.artist}`.toLowerCase();
-      const matches = words.filter((word) => trackText.includes(word)).length;
-      const trackScore = matches / words.length;
-      if (trackScore >= 0.75 && (!candidate || trackScore > candidate.score)) {
-        candidate = { track, score: trackScore };
-      }
+function appendSearchPage(page: SearchPage, next: SearchPage): SearchPage {
+  const groups = [...(page.groups || [])];
+  const seen = new Set(groups.flatMap((group) => group.items.map((item) => item.id)));
+  if (page.top) seen.add(page.top.id);
+  for (const group of next.groups || []) {
+    const items = group.items.filter((item) => {
+      if (seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
+    if (!items.length) continue;
+    const previous = groups.at(-1);
+    if (previous && (!group.title || previous.title === group.title)) {
+      groups[groups.length - 1] = { ...previous, items: [...previous.items, ...items] };
+    } else {
+      groups.push({ ...group, items });
     }
-    return candidate?.track ?? null;
-  }, [category, tracks, query]);
+  }
+  return { ...page, groups, continuation: next.continuation === page.continuation ? undefined : next.continuation };
+}
 
-  const matchingTracks = useMemo(
-    () => (bestMatch ? tracks.filter((t) => t.id !== bestMatch.id) : tracks),
-    [tracks, bestMatch]
-  );
+export function SearchResults({ query, params, onCategory, current, playing = false, onPlay, onArtist, onAlbum, onPlaylist }: SearchResultsProps) {
+  const openSongMenu = useSongMenu();
+  const [loaded, setLoaded] = useState<LoadedPage | null>(null);
+  const [unfiltered, setUnfiltered] = useState<LoadedPage | null>(null);
+  const [loadingMore, setLoadingMore] = useState("");
+  const key = searchPageKey(query, params);
+  const currentKey = useRef("");
+  currentKey.current = key;
+  const baseKey = searchPageKey(query, "");
+  const selected = loaded?.key === key ? loaded : null;
+  const page = selected?.page ?? peekSearchPage(query, params);
+  const error = selected?.error || "";
+  const base = (unfiltered?.key === baseKey ? unfiltered.page : null) ?? peekSearchPage(query, "");
+  const filters = [{ label: "All", params: "" }, ...(base?.filters || page?.filters || []).filter((filter) => filter.label && filter.params)];
 
-  const visibleTracks =
-    category === "All"
-      ? matchingTracks
-      : category === "Tracks"
-      ? tracks
-      : [];
+  useEffect(() => {
+    if (peekSearchPage(query, params)) return;
+    let active = true;
+    void loadSearchPage(query, params).then((page) => {
+      if (active) setLoaded({ key, page, error: "" });
+    }).catch(() => {
+      if (active) setLoaded({ key, page: null, error: "couldn't search right now. try again" });
+    });
+    return () => { active = false; };
+  }, [query, params, key]);
 
-  const visibleAlbums =
-    category === "All"
-      ? albums
-      : category === "Albums"
-      ? albums
-      : [];
+  useEffect(() => {
+    if (!params || peekSearchPage(query, "")) return;
+    let active = true;
+    void loadSearchPage(query, "").then((page) => {
+      if (active) setUnfiltered({ key: baseKey, page, error: "" });
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [query, params, baseKey]);
 
-  const visiblePlaylists =
-    category === "All"
-      ? playlists
-      : category === "Playlists"
-      ? playlists
-      : [];
+  const groups = page?.groups || [];
+  const top = page?.top;
+  const tracks: Track[] = [];
+  const seenTracks = new Set<string>();
+  for (const entry of [top, ...groups.flatMap((group) => group.items)]) {
+    const track = entry?.track;
+    if (track && !seenTracks.has(track.id)) {
+      seenTracks.add(track.id);
+      tracks.push(track);
+    }
+  }
 
-  const visibleArtists =
-    category === "All"
-      ? artists
-      : category === "Artists"
-      ? artists
-      : [];
+  const loadMore = () => {
+    const continuation = page?.continuation;
+    if (!page || !continuation || loadingMore === key) return;
+    setLoadingMore(key);
+    void Music.searchPage(query, params, continuation).then((next) => {
+      if (!next) throw new Error("invalid continuation search response");
+      if (currentKey.current === key) setLoaded({ key, page: appendSearchPage(page, next), error: "" });
+    }).catch(() => {
+      if (currentKey.current === key) setLoaded({ key, page, error: "couldn't load more results. try again" });
+    }).finally(() => setLoadingMore((pending) => pending === key ? "" : pending));
+  };
 
-  const isEmpty =
-    (category === "All" &&
-      !bestMatch &&
-      !visibleTracks.length &&
-      !visibleAlbums.length &&
-      !visiblePlaylists.length &&
-      !visibleArtists.length) ||
-    (category === "Tracks" && !visibleTracks.length) ||
-    (category === "Albums" && !visibleAlbums.length) ||
-    (category === "Playlists" && !visiblePlaylists.length) ||
-    (category === "Artists" && !visibleArtists.length);
+  const openEntry = (entry: SearchEntry) => {
+    if (entry.track) onPlay(entry.track, tracks);
+    else if (entry.kind === "artist") onArtist({ artist: entry.title, artist_id: entry.id });
+    else if (entry.kind === "album") onAlbum(entry.id);
+    else if (entry.kind === "playlist") onPlaylist(entry.id);
+    else if (entry.url) window.open(entry.url, "_blank", "noopener,noreferrer");
+  };
+  const activateEntry = (event: KeyboardEvent<HTMLElement>, entry: SearchEntry) => {
+    if (event.target !== event.currentTarget || (event.key !== "Enter" && event.key !== " ")) return;
+    event.preventDefault();
+    openEntry(entry);
+  };
+  const renderEntry = (entry: SearchEntry, best: boolean) => {
+    const track = entry.track;
+    const subtitle = track ? <SearchTrackMetadata track={track} subtitle={entry.subtitle} onArtist={onArtist} /> : entry.subtitle;
+    const playable = Boolean(track);
+    const active = Boolean(track && current?.id === track.id);
+    const action = playable ? `Play ${entry.title}` : `Open ${entry.title}`;
+    if (best) {
+      return (
+        <div className="search-best-match" role="button" tabIndex={0} aria-label={action} onClick={() => openEntry(entry)} onKeyDown={(event) => activateEntry(event, entry)} onContextMenu={track ? (event) => openSongMenu(event, track) : undefined}>
+          <div className="search-best-match-cover">
+            <Artwork src={entry.artwork_url} size={80} />
+            {track && <><PlayingSpectrum active={active} playing={playing} size={32} /><span className="search-best-match-play"><Play size={24} fill="currentColor" /></span></>}
+          </div>
+          <div className="search-best-match-info">
+            <span className="search-best-match-title"><span className="explicit-title"><ExplicitBadge explicit={track?.is_explicit} /><MarqueeText>{entry.title}</MarqueeText></span></span>
+            <span className="search-best-match-artist">{subtitle}</span>
+          </div>
+        </div>
+      );
+    }
+    if (track) {
+      return (
+        <div className={`search-track-row${active ? " playing" : ""}`}>
+          <div role="button" tabIndex={0} aria-label={action} className="search-track-play-btn" onClick={() => onPlay(track, tracks)} onKeyDown={(event) => activateEntry(event, entry)}>
+            <div className="search-track-artwork">
+              <Artwork src={entry.artwork_url} size={48} lazy />
+              <PlayingSpectrum active={active} playing={playing} size={28} />
+              <span className="search-track-play-icon"><Play size={18} fill="currentColor" /></span>
+            </div>
+            <div className="search-track-details">
+              <span className="search-track-title song-menu-title" onContextMenu={(event) => openSongMenu(event, track)}><span className="explicit-title"><ExplicitBadge explicit={track.is_explicit} /><MarqueeText>{entry.title}</MarqueeText></span></span>
+              <span className="search-track-artist"><MarqueeText>{subtitle}</MarqueeText></span>
+            </div>
+            <span className="search-track-duration">{trackDurationLabel(track)}</span>
+          </div>
+        </div>
+      );
+    }
+    const clickable = Boolean(entry.url) || ["artist", "album", "playlist"].includes(entry.kind);
+    const artworkClass = ["artist", "album", "playlist"].includes(entry.kind) ? ` ${entry.kind}-artwork` : "";
+    return (
+      <div className="search-catalog-row" role={clickable ? "button" : undefined} tabIndex={clickable ? 0 : undefined} aria-label={clickable ? action : undefined} onClick={clickable ? () => openEntry(entry) : undefined} onKeyDown={clickable ? (event) => activateEntry(event, entry) : undefined}>
+        <div className={`search-catalog-artwork${artworkClass}`}>
+          {entry.artwork_url || entry.kind !== "playlist" ? <Artwork src={entry.artwork_url} size={56} lazy allowNonSquare={entry.kind === "artist"} /> : <div className="search-catalog-placeholder"><ListMusic size={26} /></div>}
+        </div>
+        <div className="search-catalog-details">
+          <span className="search-catalog-title"><MarqueeText>{entry.title}</MarqueeText></span>
+          <span className="search-catalog-subtitle">{subtitle}</span>
+        </div>
+      </div>
+    );
+  };
 
   return (
     <div className="search-results-page">
       <div className="search-chips-row">
-        {CATEGORIES.map((label) => {
-          const isSelected = category === label;
-          return (
-            <button
-              key={label}
-              type="button"
-              className={`search-chip ${isSelected ? "active" : ""}`}
-              aria-pressed={isSelected}
-              onClick={() => onCategory(label)}
-            >
-              <Check size={14} className="search-chip-check" aria-hidden="true" />
-              <span>{label}</span>
-            </button>
-          );
+        {filters.map((filter) => {
+          const filterParams = filter.params || "";
+          return <button key={filterParams} type="button" className={`search-chip${params === filterParams ? " active" : ""}`} aria-pressed={params === filterParams} onClick={() => onCategory(filterParams)}><Check size={14} className="search-chip-check" aria-hidden="true" /><span>{filter.label}</span></button>;
         })}
       </div>
-
-      <PlayerAlert message={error || ""} onDismiss={() => {}} />
-
-      {loading && !tracks.length && !albums.length && !artists.length && !playlists.length ? (
-        <SearchSkeleton />
-      ) : error && isEmpty ? null : isEmpty ? (
-        <div className="search-results-empty">
-          <h3>no matches</h3>
-          <p>Try a different track, artist, album or playlist.</p>
-        </div>
-      ) : (
+      <PlayerAlert message={error} onDismiss={() => {}} />
+      {!page && !error ? <SearchSkeleton /> : null}
+      {page && !top && groups.length === 0 && !error ? <div className="search-results-empty"><h3>no matches</h3><p>Try a different track, artist, album or playlist.</p></div> : null}
+      {page && (
         <div className="search-results-content">
-          {bestMatch && category === "All" && (
-            <div className="search-section">
-              <h3 className="search-section-title">Best match</h3>
-              <div className="search-best-match" role="button" tabIndex={0} aria-label={`Play ${bestMatch.title} by ${bestMatch.artist}`} onClick={() => onPlay(bestMatch, tracks)} onContextMenu={(event) => openSongMenu(event, bestMatch)} onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onPlay(bestMatch, tracks); } }}>
-                <div className="search-best-match-cover">
-                  <Artwork src={bestMatch.album_art_url} size={80} />
-                  <PlayingSpectrum active={current?.id === bestMatch.id} playing={playing} size={32} />
-                  <span className="search-best-match-play">
-                    <Play size={24} fill="currentColor" />
-                  </span>
-                </div>
-                <div className="search-best-match-info">
-                  <span className="search-best-match-title">
-                    <MarqueeText>{bestMatch.title}</MarqueeText>
-                  </span>
-                  <span className="search-best-match-artist">
-                    <ArtistLinks
-                      track={bestMatch}
-                      onOpen={(artist) =>
-                        onArtist({
-                          artist: artist.artist,
-                          artist_id: artist.artist_id,
-                        })
-                      }
-                    />
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {visibleTracks.length > 0 && (
-            <div className="search-section">
-              <h3 className="search-section-title">Tracks</h3>
-              <div className="search-track-list">
-                {visibleTracks.map((track) => (
-                  <div
-                    className={`search-track-row ${
-                      current?.id === track.id ? "playing" : ""
-                    }`}
-                    key={track.id}
-                  >
-                    <div
-                      role="button"
-                      tabIndex={0}
-                      aria-label={`Play ${track.title} by ${track.artist}`}
-                      className="search-track-play-btn"
-                      onClick={() => onPlay(track, tracks)}
-                      onKeyDown={(event) => { if (event.target === event.currentTarget && (event.key === "Enter" || event.key === " ")) { event.preventDefault(); onPlay(track, tracks); } }}
-                    >
-                      <div className="search-track-artwork">
-                        <Artwork src={track.album_art_url} size={48} lazy />
-                        <PlayingSpectrum active={current?.id === track.id} playing={playing} size={28} />
-                        <span className="search-track-play-icon">
-                          <Play size={18} fill="currentColor" />
-                        </span>
-                      </div>
-                      <div className="search-track-details">
-                        <span className="search-track-title song-menu-title" onContextMenu={(event) => openSongMenu(event, track)}>
-                          <MarqueeText>{track.title}</MarqueeText>
-                        </span>
-                        <span className="search-track-artist">
-                          <ArtistLinks
-                            track={track}
-                            onOpen={(artist) =>
-                              onArtist({
-                                artist: artist.artist,
-                                artist_id: artist.artist_id,
-                              })
-                            }
-                          />
-                        </span>
-                      </div>
-                      <span className="search-track-duration">
-                        {trackDurationLabel(track)}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {visibleAlbums.length > 0 && (
-            <div className="search-section">
-              <h3 className="search-section-title">Albums</h3>
+          {top && <div className="search-section"><h3 className="search-section-title">Best match</h3>{renderEntry(top, true)}</div>}
+          {groups.map((group, index) => (
+            <div className="search-section" key={`${group.title}-${index}`}>
+              {group.title && <h3 className="search-section-title">{group.title}</h3>}
               <div className="search-catalog-list">
-                {visibleAlbums.map((album) => (
-                  <div
-                    className="search-catalog-row"
-                    key={`album:${album.id}`}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Open album ${album.title}`}
-                    onClick={() => onAlbum(album.id)}
-                    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onAlbum(album.id); } }}
-                  >
-                    <div className="search-catalog-artwork album-artwork">
-                      <Artwork src={album.artwork_url} size={56} lazy />
-                    </div>
-                    <div className="search-catalog-details">
-                      <span className="search-catalog-title">
-                        <MarqueeText>{album.title}</MarqueeText>
-                      </span>
-                      <span className="search-catalog-subtitle">
-                        {[album.artist, album.year].filter(Boolean).join(" · ")}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                {group.items.map((entry, row) => <div key={`${entry.id}-${row}`}>{renderEntry(entry, false)}</div>)}
               </div>
             </div>
-          )}
-
-          {visiblePlaylists.length > 0 && (
-            <div className="search-section">
-              <h3 className="search-section-title">Playlists</h3>
-              <div className="search-catalog-list">
-                {visiblePlaylists.map((playlist) => (
-                  <div
-                    className="search-catalog-row"
-                    key={`playlist:${playlist.id}`}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Open playlist ${playlist.title}`}
-                    onClick={() => onPlaylist(playlist.id)}
-                    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onPlaylist(playlist.id); } }}
-                  >
-                    <div className="search-catalog-artwork playlist-artwork">
-                      {playlist.artwork_url ? (
-                        <Artwork src={playlist.artwork_url} size={56} lazy />
-                      ) : (
-                        <div className="search-catalog-placeholder">
-                          <ListMusic size={26} />
-                        </div>
-                      )}
-                    </div>
-                    <div className="search-catalog-details">
-                      <span className="search-catalog-title">
-                        <MarqueeText>{playlist.title}</MarqueeText>
-                      </span>
-                      <span className="search-catalog-subtitle">
-                        {[playlist.author, "Playlist"].filter(Boolean).join(" · ")}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {visibleArtists.length > 0 && (
-            <div className="search-section">
-              <h3 className="search-section-title">Artists</h3>
-              <div className="search-catalog-list">
-                {visibleArtists.map((artist) => (
-                  <div
-                    className="search-catalog-row"
-                    key={`artist:${artist.id}`}
-                    role="button"
-                    tabIndex={0}
-                    aria-label={`Open artist ${artist.name}`}
-                    onClick={() =>
-                      onArtist({ artist: artist.name, artist_id: artist.id })
-                    }
-                    onKeyDown={(event) => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); onArtist({ artist: artist.name, artist_id: artist.id }); } }}
-                  >
-                    <div className="search-catalog-artwork artist-artwork">
-                      <Artwork src={artist.artwork_url} size={56} lazy placeholder="user" allowNonSquare />
-                    </div>
-                    <div className="search-catalog-details">
-                      <span className="search-catalog-title">
-                        <MarqueeText>{artist.name}</MarqueeText>
-                      </span>
-                      <span className="search-catalog-subtitle">Artist</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+          ))}
+          {page.continuation && <button type="button" className="search-chip" disabled={loadingMore === key} onClick={loadMore}>{loadingMore === key ? "loading..." : "Load more"}</button>}
         </div>
       )}
     </div>
   );
 }
-

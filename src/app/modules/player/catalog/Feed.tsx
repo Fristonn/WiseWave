@@ -4,8 +4,8 @@ import { ExplicitBadge } from "../shared/ExplicitBadge";
 import { Classic } from "../../../shared/ui/Classic";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Clock3, Compass, History, ListPlus, MoreVertical, Play, Radio, Search, Shuffle } from "lucide-react";
-import { Music, type CatalogAlbum, type CatalogArtist, type CatalogPlaylist, type Track } from "../../../mygo";
-import { SearchResults, type SearchCategory } from "../search/SearchResults";
+import { Music, type Track } from "../../../mygo";
+import { SearchResults } from "../search/SearchResults";
 import { Artwork, artworkURL, hasArtworkURL, preloadArtworkSource } from "../../../shared/ui/Artwork";
 import { PlayingSpectrum } from "../../../shared/ui/PlayingSpectrum";
 import { HomeHeroCarousel } from "./HomeHeroCarousel";
@@ -405,7 +405,7 @@ function saveDiscoverCache(tracks: Track[], seedIndex: number, timestamp: number
   } catch {}
 }
 
-function FeedContent({ history, popular, forYou, searchResults, albumResults = [], artistResults = [], playlistResults = [], searchQuery, searchCategory, onSearchCategory, searchLoading, searchError, onPlay, mix, onMix, onBack, onArtist, onAlbum, onPlaylist, onQueue, current, queue, liked, playlists, onLike, onAdd, playing = false }: { liked: Track[]; playlists: Playlist[]; onLike: (track: Track) => void; onAdd: (id: string, track: Track) => void; onArtist: (track: { artist: string; artist_id?: string }) => void; onAlbum?: (albumId: string) => void; onPlaylist?: (playlistId: string) => void; onQueue: (track: Track) => void; current: Track | null; queue: Track[]; mix: Track | null; onMix: (track: Track | null) => void; onBack: () => void; history: Track[]; popular: Track[]; forYou: Track[]; searchResults: Track[]; albumResults?: CatalogAlbum[]; artistResults?: CatalogArtist[]; playlistResults?: CatalogPlaylist[]; searchQuery: string; searchCategory: SearchCategory; onSearchCategory: (category: SearchCategory) => void; searchLoading?: boolean; searchError?: string; onPlay: (track: Track, queue: Track[], options?: { collection?: boolean }) => void; playing?: boolean }) {
+function FeedContent({ history, popular, forYou, searchQuery, searchParams, onSearchCategory, onPlay, mix, onMix, onBack, onArtist, onAlbum, onPlaylist, onQueue, current, queue, liked, playlists, onLike, onAdd, playing = false }: { liked: Track[]; playlists: Playlist[]; onLike: (track: Track) => void; onAdd: (id: string, track: Track) => void; onArtist: (track: { artist: string; artist_id?: string }) => void; onAlbum?: (albumId: string) => void; onPlaylist?: (playlistId: string) => void; onQueue: (track: Track) => void; current: Track | null; queue: Track[]; mix: Track | null; onMix: (track: Track | null) => void; onBack: () => void; history: Track[]; popular: Track[]; forYou: Track[]; searchQuery: string; searchParams: string; onSearchCategory: (params: string) => void; onPlay: (track: Track, queue: Track[], options?: { collection?: boolean }) => void; playing?: boolean }) {
   const openSongMenu = useSongMenu();
   const [mixSeedTracks, setMixSeedTracks] = useState<Track[]>(() => history.slice(0, 16));
   const heroTracks = useMemo(() => Array.from(
@@ -690,7 +690,7 @@ function FeedContent({ history, popular, forYou, searchResults, albumResults = [
     });
     return () => { active = false; };
   }, [mix, mixRetry]);
-  if (searchQuery) return <SearchResults query={searchQuery} category={searchCategory} onCategory={onSearchCategory} loading={searchLoading} error={searchError} tracks={searchResults} albums={albumResults} artists={artistResults} playlists={playlistResults} current={current} playing={playing} onPlay={onPlay} onArtist={onArtist} onAlbum={onAlbum || (() => {})} onPlaylist={onPlaylist || (() => {})} />;
+  if (searchQuery) return <SearchResults query={searchQuery} params={searchParams} onCategory={onSearchCategory} current={current} playing={playing} onPlay={onPlay} onArtist={onArtist} onAlbum={onAlbum || (() => {})} onPlaylist={onPlaylist || (() => {})} />;
   if (mix) return <CatalogCollection kind="playlist" searchContext="mix" id={`mix:${mix.id}`} category="Made for you" localData={{ id: `mix:${mix.id}`, title: "Daily Mix", author: "", description: `${mix.artist} and more music to get lost in`, artwork_url: mix.album_art_url, tracks: mixTracks }} loading={mixLoading} loadError={mixError} onRetry={() => setMixRetry((value) => value + 1)} onBack={onBack} onPlay={onPlay} onArtist={onArtist} current={current} playing={playing} />;
 
   return <>
@@ -811,7 +811,7 @@ export function Feed(props: FeedProps) {
     onAdd: (id: string, track: Track) => latest.current.onAdd(id, track),
     onMix: (track: Track | null) => latest.current.onMix(track),
     onBack: () => latest.current.onBack(),
-    onSearchCategory: (category: SearchCategory) => latest.current.onSearchCategory(category),
+    onSearchCategory: (params: string) => latest.current.onSearchCategory(params),
   }), []);
   return <MemoizedFeed {...props} {...actions} onAlbum={props.onAlbum ? actions.onAlbum : undefined} onPlaylist={props.onPlaylist ? actions.onPlaylist : undefined} />;
 }

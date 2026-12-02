@@ -109,6 +109,7 @@ export function useMusic() {
   const seekChain = useRef<Promise<void>>(Promise.resolve());
   const [seekVersion, setSeekVersion] = useState(0);
   const restoredTrack = useRef<Track | null>(null);
+  const pendingStart = useRef<{ track: Track; position: number } | null>(null);
   const pendingRestore = useRef<{ id: string; position: number } | null>(null);
   const restorePreparation = useRef<Promise<boolean> | null>(null);
   const volumeChain = useRef<Promise<void>>(Promise.resolve());
@@ -327,7 +328,7 @@ export function useMusic() {
     return () => { active = false; };
   }, [history, track?.id, forYouRetry]);
 
-  const play = useCallback((item: Track, list: Track[] = [item], options?: { fromHistory?: boolean; radio?: boolean; collection?: boolean; continueCollection?: boolean }) => {
+  const play = useCallback((item: Track, list: Track[] = [item], options?: { fromHistory?: boolean; radio?: boolean; collection?: boolean; continueCollection?: boolean; startPosition?: number }) => {
     const current = trackRef.current;
     if (!options?.fromHistory && !options?.continueCollection && !options?.radio && !preserveForYouRef.current) {
       radioSession.current = null;
@@ -356,10 +357,15 @@ export function useMusic() {
     playTimeRef.current = { trackId: item.id, listenedSec: 0 };
     setTrackLoading(true);
     setPlaybackState(null);
-    setTrack({ ...item });
+    const selectedTrack = { ...item };
+    const trackDuration = item.duration_seconds || parseDuration(item.duration) || 0;
+    const requestedPosition = options?.startPosition ?? 0;
+    const startPosition = requestedPosition > 0 && (!trackDuration || requestedPosition < trackDuration) ? requestedPosition : 0;
+    pendingStart.current = startPosition ? { track: selectedTrack, position: startPosition } : null;
+    setTrack(selectedTrack);
     setPlaying(true);
-    setPosition(0);
-    setDuration(item.duration_seconds || parseDuration(item.duration) || 0);
+    setPosition(startPosition);
+    setDuration(trackDuration);
     if (!options?.fromHistory) {
       upNextRef.current = playList.slice(index + 1);
       setUpNext(upNextRef.current);
@@ -468,9 +474,14 @@ export function useMusic() {
       return;
     }
     let active = true;
+    const startPosition = pendingStart.current?.track === track ? pendingStart.current.position : 0;
     void seekChain.current
       .then(() => {
         if (!active) return;
+        if (startPosition) {
+          if (pendingStart.current?.track === track) pendingStart.current = null;
+          return Playback.playTrackAt(track, startPosition);
+        }
         return Playback.playTrack(track);
       })
       .then(() => {

@@ -13,9 +13,9 @@ import { PlayerAlert } from "../shared/PlayerAlert";
 import { PlaylistArtwork, PlaylistArtworkPlaceholder } from "../library/PlaylistArtwork";
 import { PlaylistSongPicker } from "../library/PlaylistSongPicker";
 
-export function CatalogCollection({ kind, id, onBack, onPlay, onArtist, current = null, playing = false, localData, onCollectionMenu, onAddSong, savedTrackIds, category, searchContext, loading = false, loadError = "", onRetry }: {
+export function CatalogCollection({ kind, id, onBack, onPlay, onArtist, current = null, playing = false, localData, initialData, onCollectionMenu, onAddSong, savedTrackIds, category, searchContext, loading = false, loadError = "", onRetry }: {
   searchContext?: "mix" | "playlist" | "album"; category?: string; loading?: boolean; loadError?: string; onRetry?: () => void;
-  localData?: PlaylistDetail; onCollectionMenu?: (event: MouseEvent<HTMLElement>) => void; onAddSong?: (track: Track) => void; savedTrackIds?: ReadonlySet<string>;
+  localData?: PlaylistDetail; initialData?: PlaylistDetail; onCollectionMenu?: (event: MouseEvent<HTMLElement>) => void; onAddSong?: (track: Track) => void; savedTrackIds?: ReadonlySet<string>;
   kind: "album" | "playlist"; id: string; onBack: () => void; onPlay: (track: Track, tracks: Track[], options?: { collection?: boolean }) => void; onArtist: (track: Track) => void; current?: Track | null; playing?: boolean;
 }) {
   const openSongMenu = useSongMenu();
@@ -24,9 +24,10 @@ export function CatalogCollection({ kind, id, onBack, onPlay, onArtist, current 
   const [retry, setRetry] = useState(0);
   const [query, setQuery] = useState("");
   const searchLabel = `Search ${searchContext || kind}`;
+  const suppliedData = localData || initialData;
   useEffect(() => setQuery(""), [id]);
   useEffect(() => {
-    if (localData) return;
+    if (suppliedData) return;
     let active = true;
     setAlbum(null); setError("");
     void (kind === "album" ? Music.album(id) : Music.playlist(id)).then((value) => {
@@ -35,8 +36,8 @@ export function CatalogCollection({ kind, id, onBack, onPlay, onArtist, current 
       else setError(`couldn't load this ${kind}`);
     }).catch(() => { if (active) setError(`couldn't load this ${kind}`); });
     return () => { active = false; };
-  }, [id, kind, retry, localData]);
-  const collection = localData || album;
+  }, [id, kind, retry, suppliedData]);
+  const collection = suppliedData || album;
   const Cover = localData ? PlaylistArtwork : Artwork;
   const tracks = collection?.tracks || [];
   const play = (track: Track, list = tracks) => onPlay(track, list, { collection: searchContext !== "mix" });
