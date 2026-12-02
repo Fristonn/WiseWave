@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"wisewave-runtime/internal/models"
 )
 
 type UpNextOptions struct {
@@ -11,6 +12,46 @@ type UpNextOptions struct {
 	PlaylistID    string
 	PlaylistIndex *int
 	Continuation  string
+}
+
+func (client *MusicClient) generatedPlaylist(ctx context.Context, id string) (*PlaylistDetail, error) {
+	raw, err := client.execute(ctx, "next", map[string]any{
+		"playlistId": id, "enablePersistentPlaylistPanel": true, "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
+	})
+	if err == nil {
+		queue := findRenderer(decodeResponse(raw), "musicQueueRenderer")
+		if queue != nil {
+			panel := findRenderer(queue, "playlistPanelRenderer")
+			if playlistID, _ := panel.get("playlistId").(string); playlistID == id {
+				items, _, _ := browseParts(panel, false)
+				if tracks := searchTracks(items); len(tracks) != 0 {
+					header := findRenderer(queue, "musicQueueHeaderRenderer")
+					return generatedPlaylistDetail(id, rendererText(header.get("subtitle")), "", "", tracks), nil
+				}
+			}
+		}
+	}
+	browse, err := client.GetPlaylist(ctx, id)
+	if err == nil && browse.Title != "" {
+		if tracks := searchTracks(browse.Items); len(tracks) != 0 {
+			return generatedPlaylistDetail(id, browse.Title, browse.Thumbnail, browse.Description, tracks), nil
+		}
+	}
+	return nil, errors.New("youtube: generated playlist unavailable")
+}
+
+func generatedPlaylistDetail(id, title, artwork, description string, tracks []models.Track) *PlaylistDetail {
+	if title == "" {
+		title = "YouTube Music Mix"
+	}
+	if artwork == "" {
+		artwork = tracks[0].AlbumArtURL
+	}
+	return &PlaylistDetail{
+		CatalogPlaylist: CatalogPlaylist{ID: id, Title: title, ArtworkURL: artwork},
+		Description:     description,
+		Tracks:          tracks,
+	}
 }
 
 func (client *MusicClient) GetUpNext(ctx context.Context, options UpNextOptions) (*BrowseResult, error) {

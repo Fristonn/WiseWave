@@ -83,6 +83,10 @@ func isAlbumID(id string) bool  { return strings.HasPrefix(id, "MPRE") || string
 func isPlaylistID(id string) bool {
 	return strings.HasPrefix(id, "VL") || strings.HasPrefix(id, "PL") || strings.HasPrefix(id, "OLAK5uy_")
 }
+
+func isGeneratedPlaylistID(id string) bool {
+	return strings.HasPrefix(strings.TrimPrefix(id, "VL"), "RD")
+}
 func normalizePlaylistID(id string) string {
 	id = strings.TrimSpace(id)
 	if id == "" {
@@ -133,7 +137,7 @@ func ValidCatalogID(id string, artist bool) bool {
 }
 
 func ValidPlaylistID(id string) bool {
-	return catalogIDPattern.MatchString(id) && isPlaylistID(id)
+	return catalogIDPattern.MatchString(id) && (isPlaylistID(id) || isGeneratedPlaylistID(id))
 }
 
 func walkCatalog(value interface{}, visit func(map[string]interface{})) {
@@ -567,6 +571,11 @@ func (client *Client) Playlist(id string) (*PlaylistDetail, error) {
 	browse := normalizePlaylistID(id)
 	if !ValidPlaylistID(browse) && !ValidPlaylistID(id) {
 		return nil, fmt.Errorf("invalid playlist")
+	}
+	if isGeneratedPlaylistID(browse) {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		return client.MusicClient.generatedPlaylist(ctx, strings.TrimPrefix(browse, "VL"))
 	}
 	if browse == "" {
 		browse = id
