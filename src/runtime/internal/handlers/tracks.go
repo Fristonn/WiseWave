@@ -3,17 +3,12 @@ package handlers
 import (
 	"context"
 	"fmt"
-	"log"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
-	"wisewave-runtime/internal/search"
 
 	"github.com/gofiber/fiber/v2"
 	"wisewave-runtime/internal/err"
-	"wisewave-runtime/internal/external/gaana"
-	"wisewave-runtime/internal/external/jiosaavn"
 	"wisewave-runtime/internal/external/spotify"
 	"wisewave-runtime/internal/innertube"
 	"wisewave-runtime/internal/models"
@@ -23,8 +18,6 @@ import (
 type TrackHandler struct {
 	catalog *storage.Catalog
 	tube    *innertube.Client
-	saavn   *jiosaavn.Client
-	gaana   *gaana.Client
 	spotify *spotify.Client
 }
 
@@ -43,15 +36,11 @@ func (h *TrackHandler) Radio(c *fiber.Ctx) error {
 func NewTrackHandler(
 	catalog *storage.Catalog,
 	tube *innertube.Client,
-	saavn *jiosaavn.Client,
-	gaana *gaana.Client,
 	spotify *spotify.Client,
 ) *TrackHandler {
 	return &TrackHandler{
 		catalog: catalog,
 		tube:    tube,
-		saavn:   saavn,
-		gaana:   gaana,
 		spotify: spotify,
 	}
 }
@@ -81,114 +70,15 @@ func (h *TrackHandler) Search(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid search query"})
 	}
 	if query == "" {
-		return c.JSON(fiber.Map{
-			"data":  []interface{}{},
-			"total": 0,
-		})
+		return c.JSON(fiber.Map{"data": []models.Track{}, "total": 0})
 	}
-
-	source := c.Query("source")
-	if source == "saavn" || source == "jiosaavn" {
-		saavnResults, failure := h.saavn.Search(query)
-		if failure != nil {
-			return err.Respond(c, failure, fiber.StatusInternalServerError)
-		}
-		return c.JSON(fiber.Map{
-			"data":   saavnResults,
-			"total":  len(saavnResults),
-			"query":  query,
-			"source": "wisewave",
-		})
-	}
-
-	if source == "gaana" {
-		gaanaResults, failure := h.gaana.Search(query)
-		if failure != nil {
-			return err.Respond(c, failure, fiber.StatusInternalServerError)
-		}
-		return c.JSON(fiber.Map{
-			"data":   gaanaResults,
-			"total":  len(gaanaResults),
-			"query":  query,
-			"source": "wisewave",
-		})
-	}
-
-	if source == "spotify" || source == "spotify_playlist" {
-		return h.SearchSpotifyPlaylists(c)
-	}
-
-	localResults := h.catalog.GetAllTracks()
-	sort.Slice(localResults, func(i, j int) bool { return localResults[i].ID < localResults[j].ID })
-	combined := make([]models.Track, 0)
-	combined = append(combined, localResults...)
-
 	ctx, cancel := context.WithTimeout(c.UserContext(), 20*time.Second)
 	defer cancel()
-	remoteResults, failure := h.tube.SearchContext(ctx, query)
+	tracks, failure := h.tube.MusicClient.SearchTracks(ctx, query)
 	if failure != nil {
-		log.Printf("tube search error for %s: %v", query, failure)
+		return err.Respond(c, failure, fiber.StatusBadGateway)
 	}
-	if failure == nil && len(remoteResults) > 0 {
-		combined = append(combined, remoteResults...)
-	} else if ctx.Err() == nil {
-		saavnResults, errSaavn := h.saavn.Search(query)
-		if errSaavn == nil && len(saavnResults) > 0 {
-			combined = append(combined, saavnResults...)
-		}
-		gaanaResults, errGaana := h.gaana.Search(query)
-		if errGaana == nil && len(gaanaResults) > 0 {
-			combined = append(combined, gaanaResults...)
-		}
-	}
-
-	ranked := (search.Ranker{}).Rank(query, combined)
-	combined = make([]models.Track, 0, len(ranked))
-	for _, result := range ranked {
-		if result.Score > .08 {
-			combined = append(combined, result.Track)
-		}
-	}
-	return c.JSON(fiber.Map{
-		"data":   combined,
-		"total":  len(combined),
-		"query":  query,
-		"source": "wisewave",
-	})
-}
-
-func (h *TrackHandler) SearchSaavn(c *fiber.Ctx) error {
-	query := c.Query("q")
-	if query == "" {
-		return c.JSON(fiber.Map{"data": []models.Track{}, "total": 0})
-	}
-	results, failure := h.saavn.Search(query)
-	if failure != nil {
-		return err.Respond(c, failure, fiber.StatusInternalServerError)
-	}
-	return c.JSON(fiber.Map{
-		"data":   results,
-		"total":  len(results),
-		"query":  query,
-		"source": "wisewave",
-	})
-}
-
-func (h *TrackHandler) SearchGaana(c *fiber.Ctx) error {
-	query := c.Query("q")
-	if query == "" {
-		return c.JSON(fiber.Map{"data": []models.Track{}, "total": 0})
-	}
-	results, failure := h.gaana.Search(query)
-	if failure != nil {
-		return err.Respond(c, failure, fiber.StatusInternalServerError)
-	}
-	return c.JSON(fiber.Map{
-		"data":   results,
-		"total":  len(results),
-		"query":  query,
-		"source": "wisewave",
-	})
+	return c.JSON(fiber.Map{"data": tracks, "total": len(tracks), "query": query, "source": "wisewave"})
 }
 
 func (h *TrackHandler) GetAlbums(c *fiber.Ctx) error {
@@ -197,40 +87,6 @@ func (h *TrackHandler) GetAlbums(c *fiber.Ctx) error {
 		"data":  albums,
 		"total": len(albums),
 	})
-}
-
-func (h *TrackHandler) SearchSpotifyPlaylists(c *fiber.Ctx) error {
-	query := c.Query("q")
-	if query == "" {
-		return c.JSON(fiber.Map{"data": []models.Playlist{}, "total": 0})
-	}
-
-	offset := 0
-	if offsetStr := c.Query("offset"); offsetStr != "" {
-		if parsed, failure := strconv.Atoi(offsetStr); failure == nil && parsed >= 0 {
-			offset = parsed
-		}
-	} else if cont := c.Query("continuation"); strings.HasPrefix(cont, "sp-search:") {
-		if parsed, failure := strconv.Atoi(strings.TrimPrefix(cont, "sp-search:")); failure == nil && parsed >= 0 {
-			offset = parsed
-		}
-	}
-
-	playlists, continuation, failure := h.spotify.SearchPlaylists(query, offset)
-	if failure != nil {
-		return err.Respond(c, failure, fiber.StatusInternalServerError)
-	}
-
-	resp := fiber.Map{
-		"data":   playlists,
-		"total":  len(playlists),
-		"query":  query,
-		"source": "wisewave",
-	}
-	if continuation != "" {
-		resp["continuation"] = continuation
-	}
-	return c.JSON(resp)
 }
 
 func (h *TrackHandler) GetSpotifyPlaylist(c *fiber.Ctx) error {

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -16,6 +17,7 @@ import (
 	"wisewave-runtime/internal/err"
 	"wisewave-runtime/internal/external/gaana"
 	"wisewave-runtime/internal/external/jiosaavn"
+	"wisewave-runtime/internal/external/spotify"
 	"wisewave-runtime/internal/innertube"
 	"wisewave-runtime/internal/storage"
 )
@@ -38,6 +40,7 @@ type StreamHandler struct {
 	cache      *cache.StreamCache
 	saavn      *jiosaavn.Client
 	gaana      *gaana.Client
+	spotify    *spotify.Client
 	httpClient *http.Client
 }
 
@@ -48,6 +51,7 @@ func NewStreamHandler(
 	streamCache *cache.StreamCache,
 	saavn *jiosaavn.Client,
 	gaana *gaana.Client,
+	spotifyClient *spotify.Client,
 ) *StreamHandler {
 	transport := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
@@ -68,77 +72,50 @@ func NewStreamHandler(
 		cache:      streamCache,
 		saavn:      saavn,
 		gaana:      gaana,
+		spotify:    spotifyClient,
 		httpClient: &http.Client{Transport: transport},
 	}
 }
 
+func (h *StreamHandler) resolveAudio(ctx context.Context, trackID string) (*innertube.ResolvedAudioStream, bool, error) {
+	if stream, hit := h.cache.Get(trackID); hit {
+		return stream, true, nil
+	}
+	var stream *innertube.ResolvedAudioStream
+	var failure error
+	switch {
+	case strings.HasPrefix(trackID, "saavn:"), strings.HasPrefix(trackID, "jiosaavn:"):
+		stream, failure = h.saavn.ResolveAudioStreamContext(ctx, trackID, 0)
+	case strings.HasPrefix(trackID, "gaana:"):
+		stream, failure = h.gaana.ResolveAudioStreamContext(ctx, trackID, 0)
+	case strings.HasPrefix(trackID, "spotify:"):
+		stream, failure = h.spotify.ResolvePlaybackStream(ctx, trackID, h.tube, h.saavn, h.gaana)
+	default:
+		stream, failure = h.tube.ResolveAudio(ctx, trackID, innertube.StreamOptions{PreferredCodec: innertube.CodecAny, Validate: true})
+	}
+	if failure == nil {
+		h.cache.Put(trackID, *stream)
+	}
+	return stream, false, failure
+}
+
 func (h *StreamHandler) HandleResolve(c *fiber.Ctx) error {
 	trackID := c.Params("id")
-
-	if stream, hit := h.cache.Get(trackID); hit {
-		return c.JSON(fiber.Map{
-			"track_id":   trackID,
-			"url":        stream.URL,
-			"bitrate":    stream.Bitrate,
-			"mime_type":  stream.MimeType,
-			"itag":       stream.Itag,
-			"expires_at": stream.ExpiresAtMs,
-			"cached":     true,
-		})
-	}
-
-	if strings.HasPrefix(trackID, "saavn:") || strings.HasPrefix(trackID, "jiosaavn:") {
-		stream, failure := h.saavn.ResolveAudioStream(trackID)
-		if failure != nil {
-			return err.Respond(c, failure, fiber.StatusBadGateway)
-		}
-		h.cache.Put(trackID, *stream)
-		return c.JSON(fiber.Map{
-			"track_id":   trackID,
-			"url":        stream.URL,
-			"bitrate":    stream.Bitrate,
-			"mime_type":  stream.MimeType,
-			"itag":       stream.Itag,
-			"expires_at": stream.ExpiresAtMs,
-			"cached":     false,
-			"source":     "wisewave",
-		})
-	}
-
-	if strings.HasPrefix(trackID, "gaana:") {
-		stream, failure := h.gaana.ResolveAudioStream(trackID)
-		if failure != nil {
-			return err.Respond(c, failure, fiber.StatusBadGateway)
-		}
-		h.cache.Put(trackID, *stream)
-		return c.JSON(fiber.Map{
-			"track_id":   trackID,
-			"url":        stream.URL,
-			"bitrate":    stream.Bitrate,
-			"mime_type":  stream.MimeType,
-			"itag":       stream.Itag,
-			"expires_at": stream.ExpiresAtMs,
-			"cached":     false,
-			"source":     "wisewave",
-		})
-	}
-
-	stream, failure := h.tube.ResolveAudioStream(trackID)
+	ctx, cancel := context.WithTimeout(c.UserContext(), 30*time.Second)
+	defer cancel()
+	stream, cached, failure := h.resolveAudio(ctx, trackID)
 	if failure != nil {
 		return err.Respond(c, failure, fiber.StatusBadGateway)
 	}
-
-	h.cache.Put(trackID, *stream)
-	return c.JSON(fiber.Map{
-		"track_id":   trackID,
-		"url":        stream.URL,
-		"bitrate":    stream.Bitrate,
-		"mime_type":  stream.MimeType,
-		"itag":       stream.Itag,
-		"expires_at": stream.ExpiresAtMs,
-		"cached":     false,
-		"source":     "wisewave",
-	})
+	response := fiber.Map{
+		"track_id": trackID, "url": stream.URL, "bitrate": stream.Bitrate,
+		"mime_type": stream.MimeType, "itag": stream.Itag, "expires_at": stream.ExpiresAtMs,
+		"cached": cached,
+	}
+	if !cached && (strings.HasPrefix(trackID, "saavn:") || strings.HasPrefix(trackID, "jiosaavn:") || strings.HasPrefix(trackID, "gaana:") || strings.HasPrefix(trackID, "spotify:")) {
+		response["source"] = "wisewave"
+	}
+	return c.JSON(response)
 }
 
 func (h *StreamHandler) HandleStream(c *fiber.Ctx) error {
@@ -150,37 +127,18 @@ func (h *StreamHandler) HandleStream(c *fiber.Ctx) error {
 		}
 	}
 
-	var streamURL string
-	if cachedStream, hit := h.cache.Get(trackID); hit {
-		streamURL = cachedStream.URL
-	} else if strings.HasPrefix(trackID, "saavn:") || strings.HasPrefix(trackID, "jiosaavn:") {
-		resolved, failure := h.saavn.ResolveAudioStream(trackID)
-		if failure != nil {
-			return err.Respond(c, failure, fiber.StatusNotFound)
-		}
-		h.cache.Put(trackID, *resolved)
-		streamURL = resolved.URL
-	} else if strings.HasPrefix(trackID, "gaana:") {
-		resolved, failure := h.gaana.ResolveAudioStream(trackID)
-		if failure != nil {
-			return err.Respond(c, failure, fiber.StatusNotFound)
-		}
-		h.cache.Put(trackID, *resolved)
-		streamURL = resolved.URL
-	} else {
-		resolved, failure := h.tube.ResolveAudioStream(trackID)
-		if failure != nil {
-			return err.Respond(c, failure, fiber.StatusNotFound)
-		}
-		h.cache.Put(trackID, *resolved)
-		streamURL = resolved.URL
+	ctx, cancel := context.WithTimeout(c.UserContext(), 30*time.Second)
+	defer cancel()
+	stream, _, failure := h.resolveAudio(ctx, trackID)
+	if failure != nil {
+		return err.Respond(c, failure, fiber.StatusNotFound)
 	}
 
-	if c.Query("redirect") == "true" {
-		return c.Redirect(streamURL, fiber.StatusFound)
+	if stream.IsHLS || c.Query("redirect") == "true" {
+		return c.Redirect(stream.URL, fiber.StatusFound)
 	}
 
-	return h.proxyRemoteStream(c, streamURL)
+	return h.proxyRemoteStream(c, stream.URL)
 }
 
 func (h *StreamHandler) proxyRemoteStream(c *fiber.Ctx, remoteURL string) error {

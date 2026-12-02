@@ -64,10 +64,10 @@ func Run() error {
 	gaanaClient := gaana.NewClient()
 	spotifyClient := spotify.NewClient()
 	lyricsService := lyrics.NewService(tubeClient.MusicClient)
-	downloadService := downloader.NewService(catalog, cfg.MediaDir, tubeClient, saavnClient, gaanaClient, lyricsService, streamCache)
+	downloadService := downloader.NewService(catalog, cfg.MediaDir, tubeClient, saavnClient, gaanaClient, spotifyClient, lyricsService, streamCache)
 
-	streamHandler := handlers.NewStreamHandler(catalog, cfg.MediaDir, tubeClient, streamCache, saavnClient, gaanaClient)
-	trackHandler := handlers.NewTrackHandler(catalog, tubeClient, saavnClient, gaanaClient, spotifyClient)
+	streamHandler := handlers.NewStreamHandler(catalog, cfg.MediaDir, tubeClient, streamCache, saavnClient, gaanaClient, spotifyClient)
+	trackHandler := handlers.NewTrackHandler(catalog, tubeClient, spotifyClient)
 	lyricsHandler := handlers.NewLyricsHandler(lyricsService)
 	downloadHandler := handlers.NewDownloadHandler(downloadService)
 
@@ -95,9 +95,6 @@ func Run() error {
 		api.Get("/catalog/new-releases", trackHandler.CatalogNewReleases)
 		api.Get("/music/:kind/:id?", trackHandler.Music)
 
-		api.Get("/saavn/search", trackHandler.SearchSaavn)
-		api.Get("/gaana/search", trackHandler.SearchGaana)
-		api.Get("/spotify/search", trackHandler.SearchSpotifyPlaylists)
 		api.Get("/spotify/tracks/:id", trackHandler.GetSpotifyTrack)
 		api.Get("/spotify/playlists/:id", trackHandler.GetSpotifyPlaylist)
 		api.Get("/spotify/playlists", trackHandler.GetSpotifyPlaylist)

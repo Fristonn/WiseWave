@@ -42,7 +42,7 @@ func (m *Music) downloadService() (*downloader.Service, error) {
 			m.downloadsErr = err
 			return
 		}
-		m.downloads = downloader.NewService(nil, directory, m.client, m.saavn, m.gaana, m.lyrics, m.streams)
+		m.downloads = downloader.NewService(nil, directory, m.client, m.saavn, m.gaana, m.spotify, m.lyrics, m.streams)
 		m.downloads.SetPerSongFolders(true)
 		m.downloads.SetProgressCallback(func(id string, received, total int64) {
 			_ = DownloadProgressChanged.Broadcast(DownloadProgress{TrackID: id, Received: received, Total: total})

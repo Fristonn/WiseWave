@@ -2,6 +2,7 @@ package downloader
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,6 +17,7 @@ import (
 	"wisewave-runtime/internal/cache"
 	"wisewave-runtime/internal/external/gaana"
 	"wisewave-runtime/internal/external/jiosaavn"
+	"wisewave-runtime/internal/external/spotify"
 	"wisewave-runtime/internal/innertube"
 	"wisewave-runtime/internal/lyrics"
 	"wisewave-runtime/internal/models"
@@ -61,6 +63,7 @@ type Service struct {
 	tube           *innertube.Client
 	saavn          *jiosaavn.Client
 	gaana          *gaana.Client
+	spotify        *spotify.Client
 	lyricsService  *lyrics.Service
 	streamCache    *cache.StreamCache
 	httpClient     *http.Client
@@ -95,6 +98,7 @@ func NewService(
 	tube *innertube.Client,
 	saavn *jiosaavn.Client,
 	gaana *gaana.Client,
+	spotifyClient *spotify.Client,
 	lyricsService *lyrics.Service,
 	streamCache *cache.StreamCache,
 ) *Service {
@@ -108,6 +112,7 @@ func NewService(
 		tube:          tube,
 		saavn:         saavn,
 		gaana:         gaana,
+		spotify:       spotifyClient,
 		lyricsService: lyricsService,
 		streamCache:   streamCache,
 		httpClient: &http.Client{
@@ -129,54 +134,30 @@ func (s *Service) resolveStreamURL(trackID, title, artist string) (string, error
 	if s.streamResolver != nil {
 		return s.streamResolver(trackID, title, artist)
 	}
-	if cached, hit := s.streamCache.Get(trackID); hit && cached.URL != "" {
-		return cached.URL, nil
-	}
-
-	if strings.HasPrefix(trackID, "saavn:") || strings.HasPrefix(trackID, "jiosaavn:") {
-		res, err := s.saavn.ResolveAudioStream(trackID)
-		if err == nil && res != nil {
-			s.streamCache.Put(trackID, *res)
-			return res.URL, nil
+	stream, hit := s.streamCache.Get(trackID)
+	if !hit {
+		var err error
+		switch {
+		case strings.HasPrefix(trackID, "saavn:"), strings.HasPrefix(trackID, "jiosaavn:"):
+			stream, err = s.saavn.ResolveAudioStream(trackID)
+		case strings.HasPrefix(trackID, "gaana:"):
+			stream, err = s.gaana.ResolveAudioStream(trackID)
+		case strings.HasPrefix(trackID, "spotify:"):
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+			defer cancel()
+			stream, err = s.spotify.ResolvePlaybackStream(ctx, trackID, s.tube, s.saavn, s.gaana)
+		default:
+			stream, err = s.tube.ResolveAudioStream(trackID)
 		}
-	}
-
-	if strings.HasPrefix(trackID, "gaana:") {
-		res, err := s.gaana.ResolveAudioStream(trackID)
-		if err == nil && res != nil {
-			s.streamCache.Put(trackID, *res)
-			return res.URL, nil
+		if err != nil {
+			return "", err
 		}
+		s.streamCache.Put(trackID, *stream)
 	}
-
-	if !strings.HasPrefix(trackID, "spotify:") {
-		res, err := s.tube.ResolveAudioStream(trackID)
-		if err == nil && res != nil {
-			s.streamCache.Put(trackID, *res)
-			return res.URL, nil
-		}
+	if stream.IsHLS {
+		return "", fmt.Errorf("this stream cannot be saved for offline playback")
 	}
-
-	searchQuery := strings.TrimSpace(title + " " + artist)
-	if searchQuery == "" {
-		searchQuery = trackID
-	}
-
-	if saavnTracks, errSaavn := s.saavn.Search(searchQuery); errSaavn == nil && len(saavnTracks) > 0 {
-		if saavnStream, errRes := s.saavn.ResolveAudioStream(saavnTracks[0].ID); errRes == nil && saavnStream != nil {
-			s.streamCache.Put(trackID, *saavnStream)
-			return saavnStream.URL, nil
-		}
-	}
-
-	if gaanaTracks, errGaana := s.gaana.Search(searchQuery); errGaana == nil && len(gaanaTracks) > 0 {
-		if gaanaStream, errRes := s.gaana.ResolveAudioStream(gaanaTracks[0].ID); errRes == nil && gaanaStream != nil {
-			s.streamCache.Put(trackID, *gaanaStream)
-			return gaanaStream.URL, nil
-		}
-	}
-
-	return "", fmt.Errorf("unable to resolve audio stream for offline download")
+	return stream.URL, nil
 }
 
 func sanitizeFileName(name string) string {
