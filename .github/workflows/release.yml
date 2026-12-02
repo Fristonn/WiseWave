@@ -45,16 +45,7 @@ jobs:
         run: npm ci
 
       - name: Build Windows releases
-        env:
-          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        shell: pwsh
-        run: |
-          if (-not $env:MYGO_UPDATER_PRIVATE_KEY) { throw "Missing MYGO_UPDATER_PRIVATE_KEY secret." }
-          npx mygo build -platform windows/amd64,windows/arm64
-          if ($LASTEXITCODE -ne 0) { throw "Build failed." }
-          foreach ($architecture in @("amd64", "arm64")) {
-            if (-not (Test-Path "dist/windows-$architecture/update-windows-$architecture.json")) { throw "Missing signed update for $architecture." }
-          }
+        run: npx mygo build -platform windows/amd64,windows/arm64
 
       - name: Upload Windows amd64 build
         uses: actions/upload-artifact@v4
@@ -111,28 +102,16 @@ jobs:
           }
 
           $assets = @()
-          $installers = @()
           foreach ($architecture in @("amd64", "arm64")) {
             $dir = "dist/windows-$architecture"
             $installer = Get-Item -LiteralPath "$dir/wisewave-setup-$version-$architecture.exe"
-            $manifest = Get-Item -LiteralPath "$dir/update-windows-$architecture.json"
-            $archive = Get-Item -LiteralPath "$dir/wisewave-$version-windows-$architecture.tar.gz"
-            $metadata = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
-            $expectedUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$version/$($archive.Name)"
-            if ($metadata.version -cne $version -or $metadata.url -cne $expectedUrl -or $metadata.size -ne $archive.Length -or !$metadata.signature -or !$metadata.notes) {
-              throw "Invalid signed update metadata for $architecture."
-            }
-            if ($metadata.deltas -and @($metadata.deltas).Count -gt 0) { throw "Unexpected delta updates for $architecture." }
-            $metadata.url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$version/$($archive.Name)"
-            [IO.File]::WriteAllText($manifest.FullName, ($metadata | ConvertTo-Json -Depth 20) + "`n")
             $stable = Join-Path $installer.DirectoryName "wisewave-setup-$architecture.exe"
             Copy-Item -LiteralPath $installer.FullName -Destination $stable -Force
-            $installers += $stable
-            $assets += $stable, $manifest.FullName, $archive.FullName
+            $assets += $stable
           }
 
           $notes = Join-Path $env:RUNNER_TEMP "wisewave-release-notes.md"
-          go run ./scripts/release-notes $version $installers[0] $installers[1] $notes
+          go run ./scripts/release-notes $version $assets[0] $assets[1] $notes
           if ($LASTEXITCODE -ne 0) { throw "Could not sign the Windows release." }
 
           $existingJson = gh release view $version --json isDraft,targetCommitish 2>$null

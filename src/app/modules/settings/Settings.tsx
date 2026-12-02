@@ -414,10 +414,10 @@ export function Settings({
 
   const updateStatusText = !canCheckForUpdates || updateStatus === "unavailable"
     ? "update checks are unavailable in this build"
-    : updateStatus === "current" ? "You’re up to date"
-    : updateStatus === "available" ? "Update available"
+    : updateStatus === "current" ? "you’re up to date"
+    : updateStatus === "available" ? "update available"
     : updateStatus === "error" ? "couldn't check for updates"
-    : "Checking for updates…";
+    : "checking for updates…";
 
   const checkForUpdates = async () => {
     setOpeningUpdater(true);
@@ -427,6 +427,7 @@ export function Settings({
       showSnackbar({ text: "couldn't open the update window" });
     } finally {
       setOpeningUpdater(false);
+      void refreshUpdateStatus();
     }
   };
 

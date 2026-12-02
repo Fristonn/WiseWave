@@ -74,14 +74,6 @@ func pinnedKey() ed25519.PublicKey {
 	return ed25519.PublicKey(key)
 }
 
-func VerifyArchiveDigest(digest []byte, signature string) error {
-	decoded, err := base64.StdEncoding.DecodeString(signature)
-	if err != nil || len(digest) != sha256.Size || !ed25519.Verify(pinnedKey(), digest, decoded) {
-		return errors.New("invalid MyGo archive signature")
-	}
-	return nil
-}
-
 func InstallerSignature(path, version, arch, encodedKey string) (string, error) {
 	if versionParts(version) == nil || !validArchitecture(arch) {
 		return "", errors.New("invalid installer version or architecture")

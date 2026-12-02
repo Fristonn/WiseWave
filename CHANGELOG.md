@@ -3,7 +3,7 @@
 * matched the youtube music search order and added previews for pasted track and playlist links
 * improved playback recovery after buffering stalls and reduced memory use for cached audio
 * added smooth sidebar transitions and improved spacing for hindi lyrics
-* restored the mygo updater for signed windows updates
+* check for and install signed windows updates directly from github
 
 ## 0.1.1
 
