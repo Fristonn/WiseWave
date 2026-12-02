@@ -8087,16 +8087,28 @@ span.tooltip-trigger.mini-close-wrap {
   min-width: 0;
 }
 
-.playlist-cover {
+.playlist-cover, .playlist-artwork-placeholder {
   display: grid;
   place-items: center;
+  background: #303035;
+  color: #aaa;
+}
+
+.playlist-cover {
   width: 48px;
   height: 48px;
   flex: none !important;
   border-radius: 4px;
-  background: #303035;
-  color: #aaa;
   overflow: hidden;
+}
+
+.playlist-artwork-placeholder {
+  aspect-ratio: 1;
+}
+
+.playlist-artwork-placeholder > svg {
+  width: 42%;
+  height: auto;
 }
 
 .playlist-cover > .artwork, .playlist-cover img, .playlist-custom-cover {

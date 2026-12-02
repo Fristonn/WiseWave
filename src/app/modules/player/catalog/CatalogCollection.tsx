@@ -10,7 +10,7 @@ import { ArtistLinks } from "../shared/ArtistLinks";
 import { trackDurationLabel } from "../shared/trackDuration";
 import { useSongMenu } from "../shared/SongMenu";
 import { PlayerAlert } from "../shared/PlayerAlert";
-import { PlaylistArtwork } from "../library/PlaylistArtwork";
+import { PlaylistArtwork, PlaylistArtworkPlaceholder } from "../library/PlaylistArtwork";
 import { PlaylistSongPicker } from "../library/PlaylistSongPicker";
 
 export function CatalogCollection({ kind, id, onBack, onPlay, onArtist, current = null, playing = false, localData, onCollectionMenu, onAddSong, savedTrackIds, category, searchContext, loading = false, loadError = "", onRetry }: {
@@ -54,7 +54,9 @@ export function CatalogCollection({ kind, id, onBack, onPlay, onArtist, current 
     <header className="album-hero" onContextMenu={onCollectionMenu}>
       {collection.artwork_url && <div className="album-hero-background" aria-hidden="true"><Cover src={collection.artwork_url} size={512} /></div>}
       <button className="artist-back" type="button" aria-label={`Back from ${kind}`} onClick={onBack}><ArrowLeft size={20} /></button>
-      <Cover className="album-cover" src={collection.artwork_url} size={224} />
+      {localData && searchContext !== "mix" && !collection.artwork_url
+        ? <PlaylistArtworkPlaceholder className="album-cover" />
+        : <Cover className="album-cover" src={collection.artwork_url} size={224} />}
       <div className="album-heading"><span className="detail-type">{category || (kind === "album" ? "Album" : "Playlist")}</span><h1>{collection.title}</h1>
         <div className="album-byline">
           {("artist" in collection || collection.author) && <div className="album-artist">{"artist" in collection ? tracks[0] ? <ArtistLinks track={{ ...tracks[0], artist: collection.artist || tracks[0].artist }} onOpen={onArtist} /> : collection.artist : collection.author}</div>}
