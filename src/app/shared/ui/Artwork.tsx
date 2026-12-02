@@ -118,6 +118,37 @@ const preloadQueue: Array<{ url: string; src: string; size: number }> = [];
 const pendingUrls = new Set<string>();
 let preloading = 0;
 
+const artworkObservers = new Map<string, { observer: IntersectionObserver; targets: Map<Element, () => void> }>();
+
+function observeArtwork(element: Element, rootMargin: string, onVisible: () => void) {
+  let group = artworkObservers.get(rootMargin);
+  if (!group) {
+    const targets = new Map<Element, () => void>();
+    const options = { rootMargin, scrollMargin: "300px 400px" };
+    const observer = new IntersectionObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) targets.get(entry.target)?.();
+      }
+    }, options);
+    group = { observer, targets };
+    artworkObservers.set(rootMargin, group);
+  }
+  const { observer, targets } = group;
+  const stop = () => {
+    if (targets.get(element) !== reveal) return;
+    targets.delete(element);
+    observer.unobserve(element);
+    if (targets.size === 0) {
+      observer.disconnect();
+      artworkObservers.delete(rootMargin);
+    }
+  };
+  const reveal = () => { stop(); onVisible(); };
+  targets.set(element, reveal);
+  observer.observe(element);
+  return stop;
+}
+
 function preloadArtwork(url: string, src: string, size: number) {
   if (!url || loadedUrls.has(url) || failedUrls.has(url) || pendingUrls.has(url)) return;
   pendingUrls.add(url);
@@ -193,15 +224,7 @@ export function Artwork({ src, size, className = "", lazy = false, rootMargin = 
 
   useEffect(() => {
     if (!lazy || visible || !ref.current) return;
-    const options = { rootMargin, scrollMargin: "300px 400px" };
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) {
-        setVisible(true);
-        observer.disconnect();
-      }
-    }, options);
-    observer.observe(ref.current);
-    return () => observer.disconnect();
+    return observeArtwork(ref.current, rootMargin, () => setVisible(true));
   }, [lazy, visible, rootMargin]);
 
   useEffect(() => () => {
