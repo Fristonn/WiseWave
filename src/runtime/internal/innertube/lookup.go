@@ -24,7 +24,8 @@ type SearchResult struct {
 	Items             []MusicItem `json:"items"`
 	ContinuationToken string      `json:"continuationToken,omitempty"`
 
-	TopResult MusicItem `json:"topResult,omitempty"`
+	TopResult MusicItem      `json:"topResult,omitempty"`
+	Sections  []MusicSection `json:"sections,omitempty"`
 
 	Filters []SearchFilter `json:"filters,omitempty"`
 }
@@ -32,6 +33,203 @@ type SearchResult struct {
 type SearchSuggestions struct {
 	Queries []string    `json:"queries"`
 	Items   []MusicItem `json:"items,omitempty"`
+}
+
+type SearchPreview struct {
+	Suggestions    []string              `json:"suggestions"`
+	Tracks         []models.Track        `json:"tracks"`
+	Artists        []CatalogArtist       `json:"artists"`
+	Albums         []CatalogAlbum        `json:"albums"`
+	Playlists      []CatalogPlaylist     `json:"playlists"`
+	TrackSubtitles []SearchTrackSubtitle `json:"trackSubtitles"`
+}
+
+type SearchTrackSubtitle struct {
+	TrackID  string `json:"trackId"`
+	Subtitle string `json:"subtitle"`
+}
+
+type SearchEntry struct {
+	ID         string        `json:"id"`
+	Kind       string        `json:"kind"`
+	Title      string        `json:"title"`
+	Subtitle   string        `json:"subtitle"`
+	ArtworkURL string        `json:"artwork_url"`
+	Track      *models.Track `json:"track,omitempty"`
+	URL        string        `json:"url,omitempty"`
+}
+
+type SearchGroup struct {
+	Title string        `json:"title"`
+	Items []SearchEntry `json:"items"`
+}
+
+type SearchPage struct {
+	Top          *SearchEntry   `json:"top,omitempty"`
+	Groups       []SearchGroup  `json:"groups"`
+	Filters      []SearchFilter `json:"filters"`
+	Continuation string         `json:"continuation,omitempty"`
+}
+
+func (client *MusicClient) SearchPage(ctx context.Context, query, params, continuation string) (*SearchPage, error) {
+	var result *SearchResult
+	var err error
+	if continuation == "" {
+		result, err = client.Search(ctx, query, SearchOptions{Params: params})
+	} else {
+		result, err = client.ContinueSearch(ctx, continuation, query)
+	}
+	if err != nil {
+		return nil, err
+	}
+	page := &SearchPage{Top: searchEntry(result.TopResult), Filters: result.Filters, Continuation: result.ContinuationToken}
+	seen := make(map[string]bool)
+	for _, section := range result.Sections {
+		group := SearchGroup{Title: section.Title}
+		for _, item := range section.Items {
+			if entry := searchEntry(item); entry != nil {
+				seen[entry.ID] = true
+				group.Items = append(group.Items, *entry)
+			}
+		}
+		if len(group.Items) > 0 {
+			page.Groups = append(page.Groups, group)
+		}
+	}
+	var remaining SearchGroup
+	for _, item := range result.Items {
+		if entry := searchEntry(item); entry != nil && !seen[entry.ID] {
+			seen[entry.ID] = true
+			remaining.Items = append(remaining.Items, *entry)
+		}
+	}
+	if len(remaining.Items) > 0 {
+		page.Groups = append(page.Groups, remaining)
+	}
+	return page, nil
+}
+
+func searchEntry(item MusicItem) *SearchEntry {
+	target := item.Target()
+	if item.Title == "" || (target.ID == "" && item.ID == "") {
+		return nil
+	}
+	entry := &SearchEntry{ID: target.ID, Kind: string(item.Kind), Title: item.Title, Subtitle: item.Subtitle, ArtworkURL: UpgradeArtworkURL(item.Thumbnail)}
+	switch target.Kind {
+	case TargetTrack:
+		track := searchTrack(item)
+		entry.Track = &track
+		entry.Subtitle = searchTrackSubtitle(item)
+	case TargetArtist:
+		entry.Kind = "artist"
+	case TargetAlbum:
+		entry.Kind = "album"
+	case TargetPlaylist:
+		entry.Kind = "playlist"
+	case TargetPodcast:
+		entry.Kind = "podcast"
+		entry.URL = BrowseURL(target.ID)
+	default:
+		entry.ID = item.ID
+		if item.BrowseID != "" {
+			entry.URL = BrowseURL(item.BrowseID)
+		}
+	}
+	return entry
+}
+
+func searchTrackSubtitle(item MusicItem) string {
+	if item.AlbumID == "" || item.Album == "" {
+		return item.Subtitle
+	}
+	for part := range strings.SplitSeq(item.Subtitle, "•") {
+		if strings.EqualFold(strings.TrimSpace(part), item.Album) {
+			return item.Subtitle
+		}
+	}
+	if item.Subtitle == "" {
+		return item.Album
+	}
+	return item.Subtitle + " • " + item.Album
+}
+
+func (client *MusicClient) SearchTracks(ctx context.Context, query string) ([]models.Track, error) {
+	result, err := client.Search(ctx, query, SearchOptions{})
+	if err != nil {
+		return nil, err
+	}
+	items := make([]MusicItem, 0, len(result.Items)+1)
+	items = append(items, result.TopResult)
+	items = append(items, result.Items...)
+	return searchTracks(items), nil
+}
+
+func (client *MusicClient) SearchPreview(ctx context.Context, query string) (*SearchPreview, error) {
+	result, err := client.GetSearchSuggestions(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	preview := &SearchPreview{Suggestions: result.Queries, Tracks: searchTracks(result.Items)}
+	seen := make(map[Target]bool)
+	for _, item := range result.Items {
+		target := item.Target()
+		if target.ID == "" || item.Title == "" || seen[target] {
+			continue
+		}
+		seen[target] = true
+		artwork := UpgradeArtworkURL(item.Thumbnail)
+		switch target.Kind {
+		case TargetTrack:
+			preview.TrackSubtitles = append(preview.TrackSubtitles, SearchTrackSubtitle{TrackID: target.ID, Subtitle: searchTrackSubtitle(item)})
+		case TargetArtist:
+			preview.Artists = append(preview.Artists, CatalogArtist{ID: target.ID, Name: item.Title, ArtworkURL: artwork})
+		case TargetAlbum:
+			preview.Albums = append(preview.Albums, CatalogAlbum{ID: target.ID, Title: item.Title, Artist: item.Artists, ArtworkURL: artwork})
+		case TargetPlaylist:
+			preview.Playlists = append(preview.Playlists, CatalogPlaylist{ID: target.ID, Title: item.Title, Author: item.Owner, ArtworkURL: artwork})
+		}
+	}
+	return preview, nil
+}
+
+func searchTracks(items []MusicItem) []models.Track {
+	tracks := make([]models.Track, 0, len(items))
+	seen := make(map[string]bool)
+	for _, item := range items {
+		if !item.IsTrack() || item.IsEpisode() || item.Title == "" || seen[item.VideoID] {
+			continue
+		}
+		seen[item.VideoID] = true
+		tracks = append(tracks, searchTrack(item))
+	}
+	return tracks
+}
+
+func searchTrack(item MusicItem) models.Track {
+	artist := item.Artists
+	if artist == "" {
+		artist = item.Artist
+	}
+	return models.Track{
+		ID: item.VideoID, Title: item.Title, Artist: artist, ArtistID: item.ArtistID(),
+		Album: item.Album, AlbumID: item.AlbumID, Duration: item.Duration,
+		DurationSeconds: parseDurationSeconds(item.Duration), AlbumArtURL: UpgradeArtworkURL(item.Thumbnail),
+		StreamURL: "/api/v1/stream/" + item.VideoID, IsExplicit: item.IsExplicit,
+	}
+}
+
+func (client *MusicClient) TrackByVideoID(ctx context.Context, id string) (*models.Track, error) {
+	result, err := client.GetUpNext(ctx, UpNextOptions{VideoID: id})
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range result.Items {
+		if item.VideoID == id && item.Title != "" {
+			track := searchTrack(item)
+			return &track, nil
+		}
+	}
+	return nil, errors.New("youtube: requested track was not found")
 }
 
 func (client *MusicClient) SearchSongs(ctx context.Context, query, token string) (*search.SongPage, error) {
@@ -50,16 +248,7 @@ func (client *MusicClient) SearchSongs(ctx context.Context, query, token string)
 		if item.Kind != KindTrack || !item.IsTrack() || item.Title == "" {
 			continue
 		}
-		artist := item.Artists
-		if artist == "" {
-			artist = item.Artist
-		}
-		tracks = append(tracks, models.Track{
-			ID: item.VideoID, Title: item.Title, Artist: artist, ArtistID: item.ArtistID(),
-			Album: item.Album, AlbumID: item.AlbumID, Duration: item.Duration,
-			DurationSeconds: parseDurationSeconds(item.Duration), AlbumArtURL: UpgradeArtworkURL(item.Thumbnail),
-			IsExplicit: item.IsExplicit,
-		})
+		tracks = append(tracks, searchTrack(item))
 	}
 	return &search.SongPage{Tracks: tracks, Continuation: result.ContinuationToken}, nil
 }
@@ -78,45 +267,8 @@ func (client *MusicClient) Search(ctx context.Context, query string, options Sea
 		return nil, err
 	}
 	result := client.newSearchResult(raw)
-	rankSearchItemsWithRanker(query, result, client.searchState.Ranker())
 	client.rememberSearchPage(query, result, search.PageState{})
 	return result, nil
-}
-
-func rankSearchItems(query string, result *SearchResult) {
-	rankSearchItemsWithRanker(query, result, search.Ranker{})
-}
-
-func rankSearchItemsWithRanker(query string, result *SearchResult, ranker search.Ranker) {
-	var tracks []models.Track
-	items := make(map[string]MusicItem)
-	for _, item := range result.Items {
-		if item.IsTrack() {
-			artist := item.Artists
-			if artist == "" {
-				artist = item.Artist
-			}
-			tracks = append(tracks, models.Track{IsExplicit: item.IsExplicit, ID: item.VideoID, Title: item.Title, Artist: artist, Album: item.Album, Duration: item.Duration, DurationSeconds: parseDurationSeconds(item.Duration)})
-			if _, ok := items[item.VideoID]; !ok {
-				items[item.VideoID] = item
-			}
-		}
-	}
-	ranked := ranker.Tracks(query, tracks)
-	out := make([]MusicItem, 0, len(result.Items))
-	index := 0
-	for _, item := range result.Items {
-		if !item.IsTrack() {
-			out = append(out, item)
-		} else if index < len(ranked) {
-			out = append(out, items[ranked[index].ID])
-			index++
-		}
-	}
-	result.Items = out
-	if result.TopResult.IsTrack() && len(ranked) > 0 {
-		result.TopResult = items[ranked[0].ID]
-	}
 }
 
 func (client *MusicClient) ContinueSearch(ctx context.Context, token string, originalQuery ...string) (*SearchResult, error) {
@@ -147,7 +299,6 @@ func (client *MusicClient) ContinueSearch(ctx context.Context, token string, ori
 			}
 		}
 		result.Items = items
-		rankSearchItemsWithRanker(query, result, client.searchState.Ranker())
 		client.rememberSearchPage(query, result, state)
 	}
 	return result, nil
@@ -196,9 +347,9 @@ func searchSuggestions(root any) []string {
 
 func (client *MusicClient) newSearchResult(raw json.RawMessage) *SearchResult {
 	root := decodeResponse(raw)
-	items, _, top := browseParts(root, true)
+	items, sections, top := browseParts(root, true)
 	return &SearchResult{
-		Items: items, TopResult: top, Filters: searchFilters(root),
+		Items: items, TopResult: top, Sections: sections, Filters: searchFilters(root),
 		ContinuationToken: continuationToken(root),
 	}
 }

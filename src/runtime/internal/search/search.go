@@ -3,7 +3,6 @@ package search
 import (
 	"context"
 	"errors"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -80,42 +79,4 @@ func (e *Engine) SearchWithRanker(ctx context.Context, query string, ranker Rank
 		return nil, err
 	}
 	return ranker.Tracks(query, tracks), nil
-}
-
-func (e *Engine) Suggestions(query string, limit int) []string {
-	if limit <= 0 || Normalize(query) == "" {
-		return []string{}
-	}
-	e.mu.Lock()
-	var tracks []models.Track
-	keys := make([]string, 0, len(e.cache))
-	for k := range e.cache {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		v := e.cache[k]
-		if time.Now().Before(v.expires) {
-			tracks = append(tracks, v.tracks...)
-		}
-	}
-	e.mu.Unlock()
-	out := make([]string, 0, limit)
-	seen := map[string]bool{}
-	for _, v := range (Ranker{}).Rank(query, tracks) {
-		if v.Score < .2 {
-			continue
-		}
-		for _, s := range []string{v.Track.Title, v.Track.Artist} {
-			key := Normalize(s)
-			if key != "" && !seen[key] && coverage(tokens(Normalize(query)), tokens(key)) > .6 {
-				seen[key] = true
-				out = append(out, s)
-				if len(out) == limit {
-					return out
-				}
-			}
-		}
-	}
-	return out
 }

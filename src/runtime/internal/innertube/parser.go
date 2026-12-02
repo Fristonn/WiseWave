@@ -41,14 +41,22 @@ func browseParts(root any, search bool) ([]MusicItem, []MusicSection, MusicItem)
 			}
 		case *jsonObject:
 			for _, member := range node.members {
-				if section == nil && !search && isSectionRenderer(member.key) {
+				if section == nil && (isSectionRenderer(member.key) || (search && member.key == "itemSectionRenderer")) {
 					if renderer, ok := member.value.(*jsonObject); ok {
 						current := &sectionItems{seen: make(map[itemIdentity]struct{})}
 						walk(renderer, current)
-						sections = append(sections, MusicSection{
+						next := MusicSection{
 							Title: rendererTitle(renderer), Kind: member.key,
 							Items: current.items, ContinuationToken: continuationToken(renderer),
-						})
+						}
+						if search && next.Kind == "itemSectionRenderer" && next.Title == "" && len(sections) > 0 {
+							previous := &sections[len(sections)-1]
+							if previous.Kind == next.Kind && previous.Title == "" {
+								previous.Items = append(previous.Items, next.Items...)
+								continue
+							}
+						}
+						sections = append(sections, next)
 						continue
 					}
 				}
@@ -56,6 +64,14 @@ func browseParts(root any, search bool) ([]MusicItem, []MusicSection, MusicItem)
 					if search && member.key == "musicCardShelfRenderer" {
 						if top.Title == "" {
 							top = item
+						}
+						if section == nil {
+							current := &sectionItems{seen: make(map[itemIdentity]struct{})}
+							walk(renderer, current)
+							if len(current.items) > 0 {
+								sections = append(sections, MusicSection{Kind: member.key, Items: current.items})
+							}
+							continue
 						}
 					} else {
 						appendMusicItem(&items, seen, item, renderer)

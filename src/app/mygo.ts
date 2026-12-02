@@ -262,6 +262,47 @@ export interface Record {
   lines?: Line[];
 }
 
+export interface SearchEntry {
+  id: string;
+  kind: string;
+  title: string;
+  subtitle: string;
+  artwork_url: string;
+  track?: Track;
+  url?: string;
+}
+
+export interface SearchFilter {
+  label?: string;
+  params?: string;
+}
+
+export interface SearchGroup {
+  title: string;
+  items: SearchEntry[];
+}
+
+export interface SearchPage {
+  top?: SearchEntry;
+  groups: SearchGroup[];
+  filters: SearchFilter[];
+  continuation?: string;
+}
+
+export interface SearchPreview {
+  suggestions: string[];
+  tracks: Track[];
+  artists: CatalogArtist[];
+  albums: CatalogAlbum[];
+  playlists: CatalogPlaylist[];
+  trackSubtitles: SearchTrackSubtitle[];
+}
+
+export interface SearchTrackSubtitle {
+  trackId: string;
+  subtitle: string;
+}
+
 export interface SongPage {
   tracks: Track[];
   continuation?: string;
@@ -491,6 +532,12 @@ export const Music = {
   },
   search(query: string): Promise<Track[]> {
     return call("Music.Search", query);
+  },
+  searchPage(query: string, params: string, continuation: string): Promise<SearchPage | null> {
+    return call("Music.SearchPage", query, params, continuation);
+  },
+  searchPreview(query: string): Promise<SearchPreview | null> {
+    return call("Music.SearchPreview", query);
   },
   searchSongs(query: string, continuation: string): Promise<SongPage | null> {
     return call("Music.SearchSongs", query, continuation);

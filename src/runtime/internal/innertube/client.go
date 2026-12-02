@@ -115,10 +115,6 @@ func (client *Client) SearchContext(ctx context.Context, query string) ([]models
 	return client.searchEngine().SearchWithRanker(ctx, query, client.MusicClient.searchState.Ranker())
 }
 
-func (client *Client) LocalSearchSuggestions(query string) []string {
-	return client.searchEngine().Suggestions(query, 8)
-}
-
 func (client *Client) retrieveSearch(ctx context.Context, query string) ([]models.Track, error) {
 	raw, err := client.MusicClient.executeAnonymous(ctx, "search", map[string]any{"query": query, "params": songSearchParams})
 	if err != nil {

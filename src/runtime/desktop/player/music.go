@@ -2,7 +2,6 @@ package player
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -197,7 +196,9 @@ func (m *Music) Search(query string) ([]models.Track, error) {
 	if query == "" || len(query) > 512 {
 		return nil, errors.New("Invalid search query")
 	}
-	tracks, err := m.client.Search(query)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	tracks, err := m.client.MusicClient.SearchTracks(ctx, query)
 	if err != nil {
 		return nil, errors.New("Search is unavailable")
 	}
@@ -215,63 +216,31 @@ func (m *Music) SearchSongs(query, continuation string) (*search.SongPage, error
 }
 
 func (m *Music) Suggestions(query string) ([]string, error) {
-	query = strings.TrimSpace(query)
-	if query == "" || len(query) > 512 {
-		return []string{}, nil
+	preview, err := m.SearchPreview(query)
+	if err != nil {
+		return nil, err
 	}
-	if m.client != nil && m.client.MusicClient != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		sug, err := m.client.GetSearchSuggestions(ctx, query)
-		if err == nil && sug != nil && len(sug.Queries) > 0 {
-			return sug.Queries, nil
-		}
-	}
-	if m.client != nil {
-		if local := m.client.LocalSearchSuggestions(query); len(local) > 0 {
-			return local, nil
-		}
-	}
-	return fetchPublicSuggestions(query)
+	return preview.Suggestions, nil
 }
 
-func fetchPublicSuggestions(query string) ([]string, error) {
-	reqURL := "https://suggestqueries-clients6.youtube.com/complete/search?client=firefox&ds=yt&q=" + url.QueryEscape(query)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+func (m *Music) SearchPreview(query string) (*innertube.SearchPreview, error) {
+	query = strings.TrimSpace(query)
+	if query == "" || len(query) > 512 {
+		return &innertube.SearchPreview{}, nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
+	return m.client.MusicClient.SearchPreview(ctx, query)
+}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return []string{}, nil
+func (m *Music) SearchPage(query, params, continuation string) (*innertube.SearchPage, error) {
+	query = strings.TrimSpace(query)
+	if query == "" || len(query) > 512 || len(params) > 512 || len(continuation) > 8192 {
+		return nil, errors.New("Invalid search query")
 	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return []string{}, nil
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return []string{}, nil
-	}
-
-	var data []interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil || len(data) < 2 {
-		return []string{}, nil
-	}
-
-	rawSuggestions, ok := data[1].([]interface{})
-	if !ok {
-		return []string{}, nil
-	}
-
-	results := make([]string, 0, len(rawSuggestions))
-	for _, item := range rawSuggestions {
-		if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-			results = append(results, s)
-		}
-	}
-	return results, nil
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	return m.client.MusicClient.SearchPage(ctx, query, params, continuation)
 }
 
 func (m *Music) Popular() ([]models.Track, error) {
