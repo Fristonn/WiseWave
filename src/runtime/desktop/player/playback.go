@@ -9,6 +9,8 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,6 +71,9 @@ type PlaybackState struct {
 
 var PlaybackEnded = mygo.NewEvent[string]("playback-ended")
 
+const normalStreamingBitrate = 96000
+const highStreamingBitrate = 320000
+
 type playbackDecoder struct {
 	audio.Decoder
 	failed atomic.Bool
@@ -94,7 +99,7 @@ func NewPlayback(music *Music) *Playback {
 		log.Printf("audio cache unavailable: %v", err)
 	}
 	p := &Playback{music: music, audioCache: cache, volume: 1.0, normalize: false}
-	p.maxBitrate.Store(256000)
+	p.maxBitrate.Store(highStreamingBitrate)
 	return p
 }
 
@@ -104,7 +109,17 @@ func trackCacheDetails(track models.Track) CachedSong {
 
 func (p *Playback) Play(id string) error { return p.load(id, 0, true, CachedSong{}) }
 func (p *Playback) PlayTrack(track models.Track) error {
-	return p.load(track.ID, 0, true, trackCacheDetails(track))
+	return p.PlayTrackAt(track, 0)
+}
+
+func (p *Playback) PlayTrackAt(track models.Track, position float64) error {
+	if math.IsNaN(position) || math.IsInf(position, 0) {
+		return errors.New("Invalid playback position")
+	}
+	if track.DurationSeconds > 0 && position >= float64(track.DurationSeconds) {
+		position = 0
+	}
+	return p.load(track.ID, max(0, min(position, 86400)), true, trackCacheDetails(track))
 }
 
 func (p *Playback) Prepare(id string, position float64) error {
@@ -128,12 +143,12 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 	p.mu.Lock()
 	p.currentID = id
 	p.version++
-	p.clearEndWatch()
-	p.endDecoder = nil
 	if p.cancel != nil {
 		p.cancel()
 		p.cancel = nil
 	}
+	p.clearEndWatch()
+	p.endDecoder = nil
 	version := p.version
 	if p.player != nil {
 		p.player.Close()
@@ -152,6 +167,7 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 	p.codec = ""
 	p.duration = 0
 	p.loudness = 0
+	limit := int(p.maxBitrate.Load())
 	p.mu.Unlock()
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -174,34 +190,16 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 	var decoder audio.Decoder
 	var bitrate int
 	var duration time.Duration
-	var cached *cachedAudio
+	var loudness float64
+	var cached *opusDecoder
 	var localErr error
-	decoder, sb, duration, localErr = p.downloadedAudio(cancel, id)
+	decoder, sb, duration, localErr = p.downloadedAudio(id)
 	if localErr != nil {
 		return errors.New("Saved audio could not be decoded; download this song again")
 	}
 	local := decoder != nil
-	originalID := id
 	if !local && videoID.MatchString(id) {
-		matchCtx, matchCancel := context.WithTimeout(ctx, 4*time.Second)
-		id = p.music.client.PreferredAudioID(matchCtx, id)
-		matchCancel()
-	}
-	if !local && p.audioCache != nil && videoID.MatchString(id) {
-		var err error
-		cached, err = p.audioCache.get(id)
-		if cached == nil && err == nil && originalID != id && videoID.MatchString(originalID) {
-			cached, err = p.audioCache.get(originalID)
-			if cached != nil {
-				id = originalID
-			}
-		}
-		if err != nil {
-			log.Printf("read audio cache for %s: %v", id, err)
-			if removeErr := p.audioCache.remove(id); removeErr != nil {
-				log.Printf("remove invalid audio cache for %s: %v", id, removeErr)
-			}
-		}
+		cached = p.cachedPlaybackAudio(id, limit)
 	}
 	if local {
 		if duration <= 0 && decoder.Len() > 0 && decoder.SampleRate() > 0 {
@@ -210,119 +208,47 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 		if sb != nil && duration > 0 {
 			bitrate = int(float64(sb.contentLength*8) / duration.Seconds())
 		}
-	} else if cached != nil {
-		if limit := int(p.maxBitrate.Load()); limit > 0 && cached.bitrate > limit {
-			cached = nil
-		}
 	}
-	if cached != nil {
-		if _, err := puropus.NewDecoder(bytes.NewReader(cached.data), puropus.DecodeOptions{}); err != nil {
-			log.Printf("invalid cached audio for %s: %v", id, err)
-			if removeErr := p.audioCache.remove(id); removeErr != nil {
-				log.Printf("remove invalid audio cache for %s: %v", id, removeErr)
+	if !local {
+		var upgrade *innertube.ResolvedAudioStream
+		if cached != nil && limit == highStreamingBitrate && cached.sb.bitrate <= normalStreamingBitrate {
+			upgradeCtx, stopUpgrade := context.WithTimeout(ctx, 2*time.Second)
+			stream, err := p.resolveStream(upgradeCtx, id, limit)
+			stopUpgrade()
+			if err == nil && stream.Bitrate > cached.sb.bitrate {
+				upgrade = stream
 			}
-			cached = nil
 		}
-	}
-	if !local && cached != nil {
-		p.audioCache.rememberDetails(id, song)
-		sb = newStreamBuffer(io.NopCloser(bytes.NewReader(cached.data)), cancel, int64(len(cached.data)), cached.bitrate, cached.duration, nil)
-		var err error
-		decoder, err = newOpus(sb)
-		if err != nil {
-			sb.Close()
-			if removeErr := p.audioCache.remove(id); removeErr != nil {
-				log.Printf("remove invalid audio cache for %s: %v", id, removeErr)
-			}
-			return errors.New("Cached audio could not be decoded; try again")
-		}
-		bitrate = cached.bitrate
-		duration = cached.duration
-	} else if !local {
-		stream, err := p.resolveStream(ctx, id)
-		if err != nil && id != originalID && ctx.Err() == nil {
-			id = originalID
-			stream, err = p.resolveStream(ctx, id)
-		}
-		if err != nil {
-			if ctx.Err() == nil {
-				log.Printf("resolve audio for %s: %s", id, audioFailureDiagnostic(err))
-			}
-			return errors.New("Audio is unavailable for this track")
-		}
-
-		fetchStream := func(streamURL string) (*http.Response, error) {
-			return openAudioStream(ctx, p.music.http, streamURL, audioUserAgent)
-		}
-
-		isHLS := stream.IsHLS || strings.Contains(strings.ToLower(stream.MimeType), "mpegurl")
-		var response *http.Response
-		if !isHLS {
-			response, err = fetchStream(stream.URL)
-		}
-		if !isHLS && (err != nil || (response != nil && response.StatusCode != http.StatusOK)) {
-			if response != nil {
-				_ = response.Body.Close()
-			}
-			p.music.streams.Invalidate(id)
-			resolved, resErr := p.music.resolveAudio(ctx, id, int(p.maxBitrate.Load()))
-			if resErr != nil {
-				return errors.New("Audio could not be loaded")
-			}
-			if limit := int(p.maxBitrate.Load()); limit > 0 && resolved.Bitrate > limit {
-				return errors.New("Audio quality could not be applied")
-			}
-			stream = resolved
-			isHLS = stream.IsHLS || strings.Contains(strings.ToLower(stream.MimeType), "mpegurl")
-			p.music.streams.Put(id, *resolved)
-			if !isHLS {
-				response, err = fetchStream(stream.URL)
-				if err != nil || (response != nil && response.StatusCode != http.StatusOK) {
-					if response != nil {
-						_ = response.Body.Close()
-					}
-					cancel()
-					return errors.New("Audio could not be loaded")
+		if cached == nil || upgrade != nil {
+			onlineCtx, stopOnline := context.WithCancel(ctx)
+			onlineDecoder, onlineBuffer, stream, err := p.openOnlineAudio(onlineCtx, stopOnline, id, limit, song, upgrade)
+			switch {
+			case err != nil:
+				stopOnline()
+				if cached == nil {
+					return err
 				}
-			}
-		}
-
-		bitrate = stream.Bitrate
-		duration = time.Duration(stream.DurationMs) * time.Millisecond
-		if isHLS {
-			decoder, err = newHLSAACDecoder(ctx, stream.URL)
-			if err != nil {
-				p.music.streams.Invalidate(id)
-				if refreshed, refreshErr := p.music.resolveAudio(ctx, id, int(p.maxBitrate.Load())); refreshErr == nil && (refreshed.IsHLS || strings.Contains(strings.ToLower(refreshed.MimeType), "mpegurl")) {
-					stream = refreshed
-					decoder, err = newHLSAACDecoder(ctx, stream.URL)
-					if err == nil {
-						p.music.streams.Put(id, *refreshed)
-					}
+			case cached != nil && stream.Bitrate <= cached.sb.bitrate:
+				stopOnline()
+				if closer, ok := onlineDecoder.(interface{ Close() error }); ok {
+					_ = closer.Close()
 				}
+			default:
+				if cached != nil {
+					_ = cached.Close()
+					cached = nil
+				}
+				decoder, sb = onlineDecoder, onlineBuffer
+				bitrate = stream.Bitrate
+				duration = time.Duration(stream.DurationMs) * time.Millisecond
+				loudness = stream.LoudnessDB
 			}
-		} else if strings.Contains(strings.ToLower(stream.MimeType), "mp4") || strings.Contains(strings.ToLower(stream.MimeType), "aac") || stream.Codec == "AAC" {
-			data, readErr := io.ReadAll(io.LimitReader(innertube.WrapIfSABR(response), maxAACSourceBytes+1))
-			_ = response.Body.Close()
-			if readErr != nil {
-				err = readErr
-			} else if len(data) > maxAACSourceBytes {
-				err = errors.New("AAC source exceeds playback limit")
-			} else {
-				decoder, err = newM4AAACDecoder(data)
-			}
-		} else {
-			sb = newStreamBuffer(innertube.WrapIfSABR(response), cancel, response.ContentLength, bitrate, duration, func(data []byte) { p.storeAudio(id, data, bitrate, duration, song) })
-			decoder, err = newOpus(sb)
 		}
-		if err != nil {
-			if sb != nil {
-				sb.Close()
-			}
-			cancel()
-			return errors.New("Audio format could not be decoded")
+		if cached != nil {
+			p.audioCache.rememberDetails(id, song)
+			decoder, sb = cached, cached.sb
+			bitrate, duration = sb.bitrate, sb.duration
 		}
-
 	}
 
 	p.mu.Lock()
@@ -347,6 +273,7 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 	}
 	p.endDecoder = &playbackDecoder{Decoder: decoder}
 	player := audio.NewPlayer(p.endDecoder)
+	p.loudness = loudness
 	targetGain := innertube.CalculateLoudnessGain(p.loudness, p.normalize)
 	player.SetVolume(p.volume * targetGain)
 	p.player = player
@@ -379,9 +306,9 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 	}
 	keep = true
 
-	if videoID.MatchString(id) {
+	if loudness == 0 && videoID.MatchString(id) {
 		go func() {
-			lCtx, lCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			lCtx, lCancel := context.WithTimeout(ctx, 5*time.Second)
 			defer lCancel()
 			if l, err := p.music.client.Loudness(lCtx, id); err == nil && l.LoudnessDB != 0 {
 				p.mu.Lock()
@@ -396,6 +323,85 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 	}
 
 	return nil
+}
+
+func (p *Playback) openOnlineAudio(ctx context.Context, cancel context.CancelFunc, id string, limit int, song CachedSong, stream *innertube.ResolvedAudioStream) (audio.Decoder, *streamBuffer, *innertube.ResolvedAudioStream, error) {
+	streamKey := playbackStreamKey(id, limit)
+	var err error
+	if stream == nil {
+		stream, err = p.resolveStream(ctx, id, limit)
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("resolve audio for %s: %s", id, audioFailureDiagnostic(err))
+		}
+		return nil, nil, nil, errors.New("Audio is unavailable for this track")
+	}
+
+	isHLS := stream.IsHLS || strings.Contains(strings.ToLower(stream.MimeType), "mpegurl")
+	var response *http.Response
+	if !isHLS {
+		response, err = openResolvedAudio(ctx, p.music.http, stream)
+	}
+	if !isHLS && (err != nil || (response != nil && response.StatusCode != http.StatusOK)) {
+		if response != nil {
+			_ = response.Body.Close()
+		}
+		p.music.streams.Invalidate(streamKey)
+		resolved, resErr := p.resolveStream(ctx, id, limit)
+		if resErr != nil {
+			return nil, nil, nil, errors.New("Audio could not be loaded")
+		}
+		stream = resolved
+		isHLS = stream.IsHLS || strings.Contains(strings.ToLower(stream.MimeType), "mpegurl")
+		if !isHLS {
+			response, err = openResolvedAudio(ctx, p.music.http, stream)
+			if err != nil || (response != nil && response.StatusCode != http.StatusOK) {
+				if response != nil {
+					_ = response.Body.Close()
+				}
+				return nil, nil, nil, errors.New("Audio could not be loaded")
+			}
+		}
+	}
+
+	var decoder audio.Decoder
+	var sb *streamBuffer
+	if isHLS {
+		decoder, err = newHLSAACDecoder(ctx, stream.URL)
+		if err != nil {
+			p.music.streams.Invalidate(streamKey)
+			if refreshed, refreshErr := p.resolveStream(ctx, id, limit); refreshErr == nil && (refreshed.IsHLS || strings.Contains(strings.ToLower(refreshed.MimeType), "mpegurl")) {
+				stream = refreshed
+				decoder, err = newHLSAACDecoder(ctx, stream.URL)
+			}
+		}
+	} else if strings.Contains(strings.ToLower(stream.MimeType), "mp4") || strings.Contains(strings.ToLower(stream.MimeType), "aac") || stream.Codec == "AAC" {
+		data, readErr := io.ReadAll(io.LimitReader(innertube.WrapIfSABR(response), maxAACSourceBytes+1))
+		_ = response.Body.Close()
+		if readErr != nil {
+			err = readErr
+		} else if len(data) > maxAACSourceBytes {
+			err = errors.New("AAC source exceeds playback limit")
+		} else {
+			decoder, err = newM4AAACDecoder(data)
+		}
+	} else {
+		bitrate := stream.Bitrate
+		duration := time.Duration(stream.DurationMs) * time.Millisecond
+		sb = newStreamBuffer(innertube.WrapIfSABR(response), cancel, response.ContentLength, bitrate, duration, func(data []byte) { p.storeAudio(id, data, bitrate, duration, song) })
+		decoder, err = newOpus(sb)
+	}
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("decode audio for %s (%s): %s", id, stream.MimeType, audioFailureDiagnostic(err))
+		}
+		if sb != nil {
+			sb.Close()
+		}
+		return nil, nil, nil, errors.New("Audio format could not be decoded")
+	}
+	return decoder, sb, stream, nil
 }
 
 func (p *Playback) clearEndWatch() {
@@ -504,17 +510,12 @@ func (p *Playback) Volume(value float64) {
 }
 
 func (p *Playback) SetStreamingQuality(quality string) error {
-	limits := map[string]int32{"Normal": 96000, "High": 256000}
+	limits := map[string]int32{"Normal": normalStreamingBitrate, "High": highStreamingBitrate}
 	limit, ok := limits[quality]
 	if !ok {
 		return errors.New("Unsupported streaming quality")
 	}
-	p.mu.Lock()
-	changed, currentID := p.maxBitrate.Swap(limit) != limit, p.currentID
-	p.mu.Unlock()
-	if changed && currentID != "" {
-		p.music.streams.Invalidate(currentID)
-	}
+	p.maxBitrate.Store(limit)
 	return nil
 }
 
@@ -572,14 +573,45 @@ func (p *Playback) storeAudio(id string, data []byte, bitrate int, duration time
 	}
 }
 
-func (p *Playback) resolveStream(ctx context.Context, id string) (*innertube.ResolvedAudioStream, error) {
-	if stream, ok := p.music.streams.Get(id); ok && (p.maxBitrate.Load() == 0 || stream.Bitrate <= int(p.maxBitrate.Load())) {
+func (p *Playback) cachedPlaybackAudio(id string, limit int) *opusDecoder {
+	if p.audioCache == nil {
+		return nil
+	}
+	cached, err := p.audioCache.get(id)
+	if err == nil && cached != nil {
+		if limit > 0 && cached.bitrate > limit {
+			_ = cached.file.Close()
+			return nil
+		}
+		buffer := newStoredStreamBuffer(cached.file, audioCacheHeader, cached.size, cached.bitrate, cached.duration)
+		var decoder *opusDecoder
+		decoder, err = newOpus(buffer)
+		if err == nil {
+			return decoder
+		}
+		_ = buffer.Close()
+	}
+	if err != nil {
+		log.Printf("read audio cache for %s: %v", id, err)
+		if removeErr := p.audioCache.remove(id); removeErr != nil {
+			log.Printf("remove invalid audio cache for %s: %v", id, removeErr)
+		}
+	}
+	return nil
+}
+
+func playbackStreamKey(id string, limit int) string {
+	return strconv.Itoa(limit) + "/" + id
+}
+
+func (p *Playback) resolveStream(ctx context.Context, id string, limit int) (*innertube.ResolvedAudioStream, error) {
+	key := playbackStreamKey(id, limit)
+	if stream, ok := p.music.streams.Get(key); ok {
 		return stream, nil
 	}
-	p.music.streams.Invalidate(id)
-	stream, err := p.music.resolveAudio(ctx, id, int(p.maxBitrate.Load()))
+	stream, err := p.music.resolveAudio(ctx, id, limit)
 	if err == nil {
-		p.music.streams.Put(id, *stream)
+		p.music.streams.Put(key, *stream)
 	}
 	return stream, err
 }
@@ -610,6 +642,7 @@ func (p *Playback) prefetch(id string, song CachedSong) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	limit := int(p.maxBitrate.Load())
 	p.prefetchCancel = cancel
 	p.mu.Unlock()
 	go func() {
@@ -631,11 +664,14 @@ func (p *Playback) prefetch(id string, song CachedSong) {
 				}
 			}
 			if cached != nil {
-				p.audioCache.rememberDetails(id, song)
-				return
+				_ = cached.file.Close()
+				if cached.bitrate <= limit {
+					p.audioCache.rememberDetails(id, song)
+					return
+				}
 			}
 		}
-		stream, err := p.resolveStream(ctx, id)
+		stream, err := p.resolveStream(ctx, id, limit)
 		if err != nil {
 			if ctx.Err() == nil {
 				log.Printf("prefetch audio for %s: %v", id, err)
@@ -645,7 +681,7 @@ func (p *Playback) prefetch(id string, song CachedSong) {
 		if p.audioCache == nil || stream.Codec == "AAC" || stream.IsHLS || !videoID.MatchString(id) {
 			return
 		}
-		response, err := openAudioStream(ctx, p.music.http, stream.URL, audioUserAgent)
+		response, err := openResolvedAudio(ctx, p.music.http, stream)
 		if err != nil {
 			if ctx.Err() == nil {
 				log.Printf("prefetch audio for %s: %v", id, err)
@@ -654,7 +690,7 @@ func (p *Playback) prefetch(id string, song CachedSong) {
 		}
 		defer response.Body.Close()
 		if response.StatusCode != http.StatusOK {
-			p.music.streams.Invalidate(id)
+			p.music.streams.Invalidate(playbackStreamKey(id, limit))
 			log.Printf("prefetch audio for %s: HTTP %d", id, response.StatusCode)
 			return
 		}
@@ -730,7 +766,8 @@ type streamBuffer struct {
 	data          []byte
 	err           error
 	done          bool
-	source        io.ReadCloser
+	stored        *io.SectionReader
+	closeSource   func() error
 	cancel        context.CancelFunc
 	contentLength int64
 	bitrate       int
@@ -741,7 +778,7 @@ type streamBuffer struct {
 
 func newStreamBuffer(source io.ReadCloser, cancel context.CancelFunc, contentLength int64, bitrate int, duration time.Duration, onComplete func([]byte)) *streamBuffer {
 	sb := &streamBuffer{
-		source:        source,
+		closeSource:   sync.OnceValue(source.Close),
 		cancel:        cancel,
 		contentLength: contentLength,
 		bitrate:       bitrate,
@@ -749,14 +786,27 @@ func newStreamBuffer(source io.ReadCloser, cancel context.CancelFunc, contentLen
 		onComplete:    onComplete,
 	}
 	sb.cond = sync.NewCond(&sb.mu)
-	go sb.fetch()
+	go sb.fetch(source)
 	return sb
 }
 
-func (sb *streamBuffer) fetch() {
+func newStoredStreamBuffer(file *os.File, offset, size int64, bitrate int, duration time.Duration) *streamBuffer {
+	return &streamBuffer{
+		stored:        io.NewSectionReader(file, offset, size),
+		closeSource:   sync.OnceValue(file.Close),
+		contentLength: size,
+		bitrate:       bitrate,
+		duration:      duration,
+		done:          true,
+		err:           io.EOF,
+	}
+}
+
+func (sb *streamBuffer) fetch(source io.ReadCloser) {
+	defer sb.closeSource()
 	buf := make([]byte, 32*1024)
 	for {
-		n, err := sb.source.Read(buf)
+		n, err := source.Read(buf)
 		sb.mu.Lock()
 		if n > 0 {
 			sb.data = append(sb.data, buf[:n]...)
@@ -778,14 +828,23 @@ func (sb *streamBuffer) fetch() {
 }
 
 func (sb *streamBuffer) Close() error {
-	sb.cancel()
-	return sb.source.Close()
+	if sb.cancel != nil {
+		sb.cancel()
+	}
+	return sb.closeSource()
+}
+
+func (sb *streamBuffer) availableBytes() int64 {
+	if sb.stored != nil {
+		return sb.contentLength
+	}
+	return int64(len(sb.data))
 }
 
 func (sb *streamBuffer) BufferAhead(pos float64) float64 {
 	sb.mu.Lock()
 	defer sb.mu.Unlock()
-	downloaded := len(sb.data)
+	downloaded := sb.availableBytes()
 	if downloaded == 0 {
 		return 0
 	}
@@ -809,13 +868,18 @@ func (sb *streamBuffer) BufferAhead(pos float64) float64 {
 
 type streamBufferReader struct {
 	sb     *streamBuffer
-	offset int
+	offset int64
 }
 
 func (r *streamBufferReader) Read(p []byte) (int, error) {
+	if r.sb.stored != nil {
+		n, err := r.sb.stored.ReadAt(p, r.offset)
+		r.offset += int64(n)
+		return n, err
+	}
 	r.sb.mu.Lock()
 	defer r.sb.mu.Unlock()
-	for r.offset >= len(r.sb.data) {
+	for r.offset >= r.sb.availableBytes() {
 		if r.sb.done {
 			if r.sb.err != nil && !errors.Is(r.sb.err, io.EOF) {
 				return 0, r.sb.err
@@ -827,7 +891,7 @@ func (r *streamBufferReader) Read(p []byte) (int, error) {
 		r.sb.waiting.Add(-1)
 	}
 	n := copy(p, r.sb.data[r.offset:])
-	r.offset += n
+	r.offset += int64(n)
 	return n, nil
 }
 
@@ -837,7 +901,7 @@ type opusDecoder struct {
 	rate         int
 	channels     int
 	source       *puropus.Source
-	indexedBytes int
+	indexedBytes int64
 	frame        int64
 	eof          bool
 	eq           eqProcessor
@@ -880,12 +944,12 @@ func (d *opusDecoder) Read(samples []float32) (int, error) {
 func (d *opusDecoder) waitForData() error {
 	d.sb.mu.Lock()
 	defer d.sb.mu.Unlock()
-	for len(d.sb.data) <= d.indexedBytes && !d.sb.done {
+	for d.sb.availableBytes() <= d.indexedBytes && !d.sb.done {
 		d.sb.waiting.Add(1)
 		d.sb.cond.Wait()
 		d.sb.waiting.Add(-1)
 	}
-	if len(d.sb.data) > d.indexedBytes {
+	if d.sb.availableBytes() > d.indexedBytes {
 		return nil
 	}
 	return d.sb.err
@@ -893,14 +957,18 @@ func (d *opusDecoder) waitForData() error {
 
 func (d *opusDecoder) index() (bool, error) {
 	d.sb.mu.Lock()
-	data, done := d.sb.data, d.sb.done
+	data, done, size := d.sb.data, d.sb.done, d.sb.availableBytes()
 	d.sb.mu.Unlock()
-	if len(data) != d.indexedBytes {
-		source, err := puropus.ReadPackets(bytes.NewReader(data))
+	if size != d.indexedBytes {
+		var reader io.Reader = bytes.NewReader(data)
+		if d.sb.stored != nil {
+			reader = io.NewSectionReader(d.sb.stored, 0, size)
+		}
+		source, err := puropus.ReadPackets(reader)
 		if err != nil && (done || !errors.Is(err, puropus.ErrTruncated)) {
 			return done, err
 		}
-		d.source, d.indexedBytes = &source, len(data)
+		d.source, d.indexedBytes = &source, size
 	}
 	return done, nil
 }
@@ -908,13 +976,13 @@ func (d *opusDecoder) index() (bool, error) {
 func (d *opusDecoder) SetPosition(frame int64) error {
 	frame = max(0, frame)
 	complete := false
-	if d.decoder != nil {
+	if frame > 0 && d.decoder != nil {
 		var err error
 		complete, err = d.index()
 		if err != nil {
 			return err
 		}
-		for frame > 0 && time.Duration(frame)*time.Second/time.Duration(d.SampleRate()) >= d.source.Duration() && !complete {
+		for time.Duration(frame)*time.Second/time.Duration(d.SampleRate()) >= d.source.Duration() && !complete {
 			if err := d.waitForData(); err != nil {
 				return err
 			}

@@ -1,11 +1,13 @@
 package player
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log"
 	"os"
@@ -23,7 +25,8 @@ const audioCacheLimit int64 = 1 << 30
 const audioCacheHeader = 56
 
 type cachedAudio struct {
-	data     []byte
+	file     *os.File
+	size     int64
 	bitrate  int
 	duration time.Duration
 }
@@ -180,29 +183,39 @@ func (c *audioCache) get(id string) (*cachedAudio, error) {
 	if !info.Mode().IsRegular() || info.Size() <= audioCacheHeader || info.Size() > c.limit {
 		return nil, errors.New("invalid cached audio size")
 	}
-	content, err := os.ReadFile(path)
+	file, err := openLocalAudio(path)
 	if err != nil {
 		return nil, err
 	}
-	if len(content) <= audioCacheHeader || string(content[:4]) != "WWA1" {
+	keep := false
+	defer func() {
+		if !keep {
+			_ = file.Close()
+		}
+	}()
+	var header [audioCacheHeader]byte
+	if _, err := io.ReadFull(file, header[:]); err != nil || string(header[:4]) != "WWA1" {
 		return nil, errors.New("invalid cached audio header")
 	}
-	data := content[audioCacheHeader:]
-	digest := sha256.Sum256(data)
-	if string(content[24:56]) != string(digest[:]) {
-		return nil, errors.New("cached audio checksum mismatch")
-	}
-	bitrate := binary.LittleEndian.Uint32(content[4:8])
-	duration := binary.LittleEndian.Uint64(content[8:16])
-	length := binary.LittleEndian.Uint64(content[16:24])
-	if uint64(len(data)) != length || bitrate == 0 || duration == 0 || duration > uint64((24*time.Hour)/time.Millisecond) {
+	bitrate := binary.LittleEndian.Uint32(header[4:8])
+	duration := binary.LittleEndian.Uint64(header[8:16])
+	length := info.Size() - audioCacheHeader
+	if uint64(length) != binary.LittleEndian.Uint64(header[16:24]) || bitrate == 0 || duration == 0 || duration > uint64((24*time.Hour)/time.Millisecond) {
 		return nil, errors.New("invalid cached audio metadata")
+	}
+	digest := sha256.New()
+	if _, err := io.CopyN(digest, file, length); err != nil {
+		return nil, err
+	}
+	if !bytes.Equal(header[24:], digest.Sum(nil)) {
+		return nil, errors.New("cached audio checksum mismatch")
 	}
 	now := time.Now()
 	if err := os.Chtimes(path, now, now); err != nil {
 		log.Printf("update audio cache age for %s: %v", id, err)
 	}
-	return &cachedAudio{data: data, bitrate: int(bitrate), duration: time.Duration(duration) * time.Millisecond}, nil
+	keep = true
+	return &cachedAudio{file: file, size: length, bitrate: int(bitrate), duration: time.Duration(duration) * time.Millisecond}, nil
 }
 
 func (c *audioCache) readDetails(id string) CachedSong {
@@ -334,9 +347,14 @@ func (c *audioCache) put(id string, data []byte, bitrate int, duration time.Dura
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	path := filepath.Join(c.dir, id+".wwaudio")
-	if _, err := os.Stat(path); err == nil {
-		c.writeDetails(id, song)
-		return nil
+	if existing, err := openLocalAudio(path); err == nil {
+		var prefix [8]byte
+		_, readErr := io.ReadFull(existing, prefix[:])
+		_ = existing.Close()
+		if readErr == nil && string(prefix[:4]) == "WWA1" && int(binary.LittleEndian.Uint32(prefix[4:])) >= bitrate {
+			c.writeDetails(id, song)
+			return nil
+		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
@@ -353,7 +371,7 @@ func (c *audioCache) put(id string, data []byte, bitrate int, duration time.Dura
 	var total int64
 	for _, entry := range entries {
 		name := entry.Name()
-		if entry.IsDir() || !(strings.HasSuffix(name, ".wwchunk") || (strings.HasSuffix(name, ".wwaudio") && videoID.MatchString(strings.TrimSuffix(name, ".wwaudio")))) {
+		if name == id+".wwaudio" || entry.IsDir() || !(strings.HasSuffix(name, ".wwchunk") || (strings.HasSuffix(name, ".wwaudio") && videoID.MatchString(strings.TrimSuffix(name, ".wwaudio")))) {
 			continue
 		}
 		info, err := entry.Info()

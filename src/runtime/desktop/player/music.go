@@ -61,7 +61,9 @@ func NewMusic() *Music {
 
 func NewMusicWithTokens(tokens func(context.Context, string, string) (string, string, error)) *Music {
 	client := innertube.NewClientWithTokens(tokens)
-	return &Music{client: client, saavn: jiosaavn.NewClient(), gaana: gaana.NewClient(), spotify: spotify.NewClient(), lyrics: lyrics.NewService(client.MusicClient), streams: cache.NewStreamCache(), http: &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, ResponseHeaderTimeout: 30 * time.Second}}}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.ResponseHeaderTimeout = 10 * time.Second
+	return &Music{client: client, saavn: jiosaavn.NewClient(), gaana: gaana.NewClient(), spotify: spotify.NewClient(), lyrics: lyrics.NewService(client.MusicClient), streams: cache.NewStreamCache(), http: &http.Client{Transport: transport}}
 }
 
 func (m *Music) ResolveLink(raw string) (*models.Track, error) {
@@ -157,19 +159,23 @@ func (m *Music) resolveAudio(ctx context.Context, id string, maxBitrate int) (*i
 		if !validSourceID(id, "saavn:") && !validSourceID(id, "jiosaavn:") {
 			return nil, errors.New("invalid JioSaavn track ID")
 		}
-		return m.saavn.ResolveAudioStream(id)
+		return m.saavn.ResolveAudioStreamContext(ctx, id, maxBitrate)
 	case strings.HasPrefix(id, "gaana:"):
 		if !validSourceID(id, "gaana:") {
 			return nil, errors.New("invalid Gaana track ID")
 		}
-		return m.gaana.ResolveAudioStream(id)
+		return m.gaana.ResolveAudioStreamContext(ctx, id, maxBitrate)
 	case videoID.MatchString(id):
 		var failures []error
-		for _, options := range []innertube.StreamOptions{
-			{PreferredCodec: innertube.CodecOpus, RequireCodec: true, Validate: true, MaxBitrate: maxBitrate},
-			{PreferredCodec: innertube.CodecAAC, RequireCodec: true, Validate: true, MaxBitrate: maxBitrate},
-			{PreferredCodec: innertube.CodecAny, Validate: true, MaxBitrate: maxBitrate},
-		} {
+		attempts := []innertube.StreamOptions{
+			{PreferredCodec: innertube.CodecOpus, RequireCodec: true, Validate: true, MaxBitrate: maxBitrate, NativeAudio: true},
+			{PreferredCodec: innertube.CodecAAC, RequireCodec: true, Validate: true, MaxBitrate: maxBitrate, NativeAudio: true},
+			{PreferredCodec: innertube.CodecAny, Validate: true, MaxBitrate: maxBitrate, NativeAudio: true},
+		}
+		if maxBitrate == normalStreamingBitrate {
+			attempts = append(attempts, innertube.StreamOptions{PreferredCodec: innertube.CodecAny, Validate: true, NativeAudio: true, LowestBitrate: true})
+		}
+		for _, options := range attempts {
 			stream, err := m.client.ResolveAudio(ctx, id, options)
 			if err == nil {
 				return stream, nil
@@ -430,6 +436,10 @@ func (handler Audio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.streams.Put(id, *resolved)
 		stream = resolved
 	}
+	if stream.IsHLS {
+		http.Redirect(w, r, stream.URL, http.StatusFound)
+		return
+	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
 
@@ -458,6 +468,10 @@ func (handler Audio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		m.streams.Put(id, *resolved)
 		stream = resolved
+		if stream.IsHLS {
+			http.Redirect(w, r, stream.URL, http.StatusFound)
+			return
+		}
 
 		resp, err = doStream(stream.URL)
 		if err != nil {

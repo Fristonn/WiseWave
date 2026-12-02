@@ -834,7 +834,12 @@ export function useMusic() {
         startTransition(() => {
           if (state.duration > 0) setDuration(state.duration);
           setPosition(state.position);
-          setPlaybackState(state);
+          setPlaybackState((previous) => {
+            if (previous?.position === state.position && (Object.keys(state) as (keyof PlaybackState)[]).every((key) => previous[key] === state[key])) {
+              return previous;
+            }
+            return state;
+          });
         });
 
         if (playTimeRef.current.trackId !== track.id) {

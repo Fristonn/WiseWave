@@ -569,6 +569,9 @@ export const Playback = {
   playTrack(track: Track): Promise<void> {
     return call("Playback.PlayTrack", track);
   },
+  playTrackAt(track: Track, position: number): Promise<void> {
+    return call("Playback.PlayTrackAt", track, position);
+  },
   prefetch(id: string): Promise<void> {
     return call("Playback.Prefetch", id);
   },

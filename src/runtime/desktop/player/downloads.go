@@ -83,7 +83,7 @@ func (body *downloadBody) Close() error {
 	return body.ReadCloser.Close()
 }
 
-func (p *Playback) downloadedAudio(cancel context.CancelFunc, id string) (audio.Decoder, *streamBuffer, time.Duration, error) {
+func (p *Playback) downloadedAudio(id string) (audio.Decoder, *streamBuffer, time.Duration, error) {
 	service, err := p.music.downloadService()
 	if err != nil {
 		return nil, nil, 0, nil
@@ -104,7 +104,7 @@ func (p *Playback) downloadedAudio(cancel context.CancelFunc, id string) (audio.
 	if path == "" {
 		return nil, nil, 0, nil
 	}
-	file, err := openDownloadedAudio(path)
+	file, err := openLocalAudio(path)
 	if err != nil {
 		log.Printf("open downloaded audio for %s: %v", id, err)
 		return nil, nil, 0, nil
@@ -124,7 +124,7 @@ func (p *Playback) downloadedAudio(cancel context.CancelFunc, id string) (audio.
 		decoder, err := newM4AAACDecoder(data)
 		return decoder, nil, duration, err
 	case ".webm", ".opus", ".ogg":
-		buffer := newStreamBuffer(file, cancel, info.Size(), 0, duration, nil)
+		buffer := newStoredStreamBuffer(file, 0, info.Size(), 0, duration)
 		decoder, err := newOpus(buffer)
 		if err != nil {
 			buffer.Close()

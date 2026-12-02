@@ -8,7 +8,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func openDownloadedAudio(path string) (*os.File, error) {
+func openLocalAudio(path string) (*os.File, error) {
 	name, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return nil, err
