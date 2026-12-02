@@ -267,17 +267,9 @@ func matchOneTrack(item spotify.SourceTrack, search trackSearcher) (models.Track
 	if err != nil || len(candidates) == 0 {
 		return models.Track{}, false
 	}
-	bestScore := -1.0
-	best := models.Track{}
-	for _, candidate := range candidates {
-		score := spotify.MatchScore(item.Title, item.Artist, item.DurationMs, candidate.Title, candidate.Artist, candidate.DurationSeconds)
-		if score > bestScore {
-			bestScore = score
-			best = candidate
-		}
-	}
-	if bestScore <= 0 || strings.TrimSpace(best.ID) == "" {
+	best := spotify.FindRecordingMatch(item.Title, item.Artist, "", item.DurationMs, candidates)
+	if best == nil {
 		return models.Track{}, false
 	}
-	return best, true
+	return *best, true
 }

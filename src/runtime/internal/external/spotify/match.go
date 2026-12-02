@@ -1,96 +1,49 @@
 package spotify
 
 import (
-	"math"
-	"regexp"
-	"strings"
-	"unicode"
+	"wisewave-runtime/internal/models"
+	"wisewave-runtime/internal/search"
 )
 
-var (
-	featPattern     = regexp.MustCompile(`(?i)\(feat\..*?\)`)
-	ftPattern       = regexp.MustCompile(`(?i)\(ft\..*?\)`)
-	bracketPattern  = regexp.MustCompile(`\[.*?\]`)
-	remasterPattern = regexp.MustCompile(`(?i)\(.*?remaster.*?\)`)
-	remixPattern    = regexp.MustCompile(`(?i)\(.*?remix.*?\)`)
-	multiSpace      = regexp.MustCompile(`\s+`)
-)
+const MinimumRecordingScore = 95
 
-func NormalizeText(value string) string {
-	value = strings.ToLower(strings.TrimSpace(value))
-	value = featPattern.ReplaceAllString(value, " ")
-	value = ftPattern.ReplaceAllString(value, " ")
-	value = bracketPattern.ReplaceAllString(value, " ")
-	value = remasterPattern.ReplaceAllString(value, " ")
-	value = remixPattern.ReplaceAllString(value, " ")
-	var b strings.Builder
-	b.Grow(len(value))
-	for _, r := range value {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsSpace(r) {
-			b.WriteRune(r)
-		}
-	}
-	return strings.TrimSpace(multiSpace.ReplaceAllString(b.String(), " "))
+func SameRecordingIdentity(title, artist, candidateTitle, candidateArtist string) bool {
+	title = search.Normalize(title)
+	artist = search.Normalize(artist)
+	return title != "" && artist != "" && artist != "unknown artist" &&
+		title == search.Normalize(candidateTitle) && artist == search.Normalize(candidateArtist)
 }
 
-func MatchScore(spotifyTitle, spotifyArtist string, spotifyDurationMs int, candidateTitle, candidateArtist string, candidateDurationSec int) float64 {
-	titleA := NormalizeText(spotifyTitle)
-	titleB := NormalizeText(candidateTitle)
-	artistA := NormalizeText(spotifyArtist)
-	artistB := NormalizeText(candidateArtist)
-	if titleA == "" || titleB == "" {
+func MatchScore(title, artist string, durationMs int, candidate models.Track) int {
+	if durationMs <= 0 || candidate.DurationSeconds <= 0 || !SameRecordingIdentity(title, artist, candidate.Title, candidate.Artist) {
 		return 0
 	}
-	titleScore := stringSimilarity(titleA, titleB)
-	artistScore := stringSimilarity(artistA, artistB)
-	durationScore := 0.5
-	if spotifyDurationMs > 0 && candidateDurationSec > 0 {
-		diff := math.Abs(float64(spotifyDurationMs)/1000 - float64(candidateDurationSec))
-		switch {
-		case diff <= 2:
-			durationScore = 1
-		case diff <= 5:
-			durationScore = 0.8
-		case diff <= 10:
-			durationScore = 0.5
-		case diff <= 30:
-			durationScore = 0.2
-		default:
-			durationScore = 0
-		}
+	difference := durationMs - candidate.DurationSeconds*1000
+	if difference < 0 {
+		difference = -difference
 	}
-	return titleScore*0.45 + artistScore*0.35 + durationScore*0.2
+	return max(0, 100-(difference+999)/1000)
 }
 
-func stringSimilarity(a, b string) float64 {
-	if a == b {
-		return 1
-	}
-	if a == "" || b == "" {
-		return 0
-	}
-	ba := bigrams(a)
-	bb := bigrams(b)
-	if len(ba) == 0 || len(bb) == 0 {
-		return 0
-	}
-	overlap := 0
-	for g := range ba {
-		if bb[g] {
-			overlap++
+func FindRecordingMatch(title, artist, album string, durationMs int, candidates []models.Track) *models.Track {
+	album = search.Normalize(album)
+	var best *models.Track
+	bestScore, bestAlbum, ambiguous := 0, false, false
+	for index := range candidates {
+		candidate := &candidates[index]
+		score := MatchScore(title, artist, durationMs, *candidate)
+		if candidate.ID == "" || score < MinimumRecordingScore {
+			continue
+		}
+		sameAlbum := album != "" && album == search.Normalize(candidate.Album)
+		if (sameAlbum && !bestAlbum) || (sameAlbum == bestAlbum && score > bestScore) {
+			best, bestScore, bestAlbum, ambiguous = candidate, score, sameAlbum, false
+		} else if score == bestScore && sameAlbum == bestAlbum && best != nil && candidate.ID != best.ID {
+			ambiguous = true
 		}
 	}
-	return (2 * float64(overlap)) / float64(len(ba)+len(bb))
-}
-
-func bigrams(value string) map[string]bool {
-	value = strings.ReplaceAll(value, " ", "")
-	out := make(map[string]bool)
-	if len(value) < 2 {
-		return out
+	if ambiguous {
+		return nil
 	}
-	for i := 0; i+1 < len(value); i++ {
-		out[value[i:i+2]] = true
-	}
-	return out
+	return best
 }

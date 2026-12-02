@@ -455,6 +455,9 @@ func (c *Client) GetTrack(input string) (*models.Track, error) {
 	if t == nil {
 		return nil, fmt.Errorf("track unavailable")
 	}
+	if t.ID != "spotify:"+identifier {
+		return nil, fmt.Errorf("spotify returned a different track")
+	}
 
 	return t, nil
 }
