@@ -2289,6 +2289,11 @@ kbd {
   vertical-align: baseline;
 }
 
+.player-lyric-syllable[data-devanagari] {
+  padding: .18em;
+  margin: -.18em;
+}
+
 .player-lyric-motion {
   display: inline-block;
   vertical-align: baseline;
@@ -2341,6 +2346,11 @@ kbd {
   font-weight: 700;
   line-height: 1.2;
   color: #fff;
+}
+
+.player-synced-lyric-line[data-devanagari],
+.player-lyric-background-text[data-devanagari] {
+  line-height: 1.34;
 }
 
 .player-lyric-gap {

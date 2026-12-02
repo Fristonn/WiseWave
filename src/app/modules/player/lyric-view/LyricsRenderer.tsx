@@ -26,6 +26,7 @@ import {
 } from "./lyricAnimation";
 import type { PlaybackClock } from "./playbackClock";
 import { LyricsFlipbook } from "./LyricsFlipbook";
+import { hasDevanagari } from "./textSegments";
 
 const NativeLyricsRenderer = lazy(() => import("./NativeLyricsRenderer"));
 
@@ -100,6 +101,7 @@ const LyricText = memo(function LyricText({
             <span className="player-lyric-motion" key={index}>
               <span
                 className="player-lyric-syllable"
+                data-devanagari={hasDevanagari(character.text) ? "" : undefined}
                 data-character-index={index}
                 data-end={character.end}
                 data-lyric-unit
@@ -148,6 +150,7 @@ function AccompanimentLyrics({
                 <p
                   aria-label={background.text}
                   className="player-lyric-background-text"
+                  data-devanagari={hasDevanagari(background.text) ? "" : undefined}
                   data-lyric-accompaniment={index}
                   data-start={background.startTimeMs}
                   data-end={end}
@@ -556,6 +559,7 @@ const ExistingLyrics = memo(function ExistingLyrics({
                           : "cursor-pointer outline-none hover:text-white hover:opacity-100 focus-visible:text-white focus-visible:opacity-100"
                       }`}
                       data-lyric-active={index === activeIndex}
+                      data-devanagari={hasDevanagari(line.text) ? "" : undefined}
                       dir="auto"
                       data-lyric-index={index}
                       key={`${line.startTimeMs ?? "plain"}-${index}`}

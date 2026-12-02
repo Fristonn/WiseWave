@@ -258,6 +258,10 @@
   position: relative;
   overflow: visible;
 }
+.lyrics-line[data-devanagari] .main-vocal-container,
+.background-vocal-container[data-devanagari] {
+  line-height: 1.34;
+}
 .background-vocal-wrap {
   opacity: 0;
   transform: translateY(-50%)
@@ -549,6 +553,10 @@
     background-color 0.7s,
     transform 0.7s;
   display: inline-block;
+}
+.lyrics-syllable[data-devanagari] {
+  padding: 0.18em;
+  margin: -0.18em;
 }
 .lyrics-syllable.finished {
   background-color: var(--lyrics-primary-color);

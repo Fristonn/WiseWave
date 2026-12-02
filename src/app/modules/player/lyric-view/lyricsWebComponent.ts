@@ -10,7 +10,7 @@ import {
   unsafeCSS,
 } from "./lyricsDomRuntime";
 import lyricsStyles from "./lyrics.css?raw";
-import { splitLyricGraphemes } from "./textSegments";
+import { hasDevanagari, splitLyricGraphemes } from "./textSegments";
 const LYRIC_MANUAL_SCROLL_SETTLE_MS = 140;
 
 const CONFIG = {
@@ -2840,7 +2840,7 @@ class LyricsRuntime extends ReactiveElement {
         : false;
   }
   static characterMotionMode(text, durationMs, background = false) {
-    if (/[\u0590-\u08ff]/.test(text)) return "none";
+    if (/[\u0590-\u08ff]/.test(text) || hasDevanagari(text)) return "none";
     const count = splitLyricGraphemes(text.trim()).length;
     if (!count) return "none";
     if (/[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff]/.test(text)) {
@@ -5221,6 +5221,7 @@ class LyricsRuntime extends ReactiveElement {
         const backgroundVocalElement = hasBackground
           ? html`<p
               class="background-vocal-container background-${bgPlacement}"
+              ?data-devanagari="${backing.some((syllable) => hasDevanagari(syllable.text))}"
             >
               <span class="background-vocal-wrap">
                 ${line.backgroundText.map((syllable, syllableIndex) => {
@@ -5261,6 +5262,7 @@ class LyricsRuntime extends ReactiveElement {
                       class="lyrics-syllable-wrap${bgRomanizedText ? " has-transliteration" : ""}"
                       ><span
                         class="lyrics-syllable${lineIsRTL ? " rtl-text" : ""} ${bgChars.length ? "has-chars" : "no-chars"}${syllable.lineSynced ? " line-synced" : ""}"
+                        ?data-devanagari="${hasDevanagari(syllable.text)}"
                         data-start-time="${startTimeMs}"
                         data-end-time="${endTimeMs}"
                         data-duration="${durationMs}"
@@ -5383,6 +5385,7 @@ class LyricsRuntime extends ReactiveElement {
                   class="lyrics-syllable-wrap${romanizedText ? " has-transliteration" : ""}"
                   ><span
                     class="lyrics-syllable${lineIsRTL ? " rtl-text" : ""}${groupLineSynced ? " line-synced" : ""}${animateSyllable ? " has-chars" : " no-chars"}"
+                    ?data-devanagari="${hasDevanagari(text)}"
                     data-start-time="${startTimeMs}"
                     data-end-time="${endTimeMs}"
                     data-duration="${durationMs}"
@@ -5433,6 +5436,7 @@ class LyricsRuntime extends ReactiveElement {
             class="lyrics-line ${line.alignment === "end" ? "singer-right" : "singer-left"} ${lineIsRTL ? "rtl-text" : ""} ${hasBackground ? `bg-${bgPlacement}` : ""}"
             role="${isUnsynced ? "paragraph" : "button"}"
             aria-label="${isUnsynced ? fullLineText : `Seek to lyric: ${fullLineText}`}"
+            ?data-devanagari="${hasDevanagari(fullLineText)}"
             data-start-time="${lineStartTime}"
             data-end-time="${lineEndTime}"
             @click="${() => this.handleLineClick(line)}"
