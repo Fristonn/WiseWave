@@ -79,13 +79,13 @@ export function Player() {
   const fullscreenTransition = useRef<Promise<void>>(Promise.resolve());
   const openFullscreen = useCallback(() => { if (!closingFullscreen.current) setFullscreen(true); }, []);
   const closeFullscreen = useCallback(() => { closingFullscreen.current = true; setFullscreen(false); }, []);
-  const [nowPlaying, setNowPlaying] = useState(true);
   const [mediaViewer, setMediaViewer] = useState(false);
   const [libraryWidth, setLibraryWidth] = useState(335);
   const [nowPlayingWidth, setNowPlayingWidth] = useState(320);
   const [librarySnapCollapsed, setLibrarySnapCollapsed] = useState(false);
   const [nowPlayingSnapCollapsed, setNowPlayingSnapCollapsed] = useState(false);
-  const [resizing, setResizing] = useState(false);
+  const [libraryResizing, setLibraryResizing] = useState(false);
+  const [nowPlayingResizing, setNowPlayingResizing] = useState(false);
   const music = useMusic();
   const currentTrackRef = useRef(music.track);
   currentTrackRef.current = music.track;
@@ -351,22 +351,22 @@ export function Player() {
       <WindowCaption blocked={fullscreen || settingsOpen || mediaViewer || shortcutsOpen || welcomeOpen} />
     </header>
     <div className="workspace">
-      <><Library downloadCount={downloads.saved.length} downloadingCount={downloads.jobs.filter((job) => job.status !== "failed").length} width={libraryWidth} snapCollapsed={librarySnapCollapsed} liked={library.liked} playlists={library.playlists} active={page.playlistId || page.view} onOpen={(id) => {
+      <><Library downloadCount={downloads.saved.length} downloadingCount={downloads.jobs.filter((job) => job.status !== "failed").length} width={libraryWidth} snapCollapsed={librarySnapCollapsed} resizing={libraryResizing} liked={library.liked} playlists={library.playlists} active={page.playlistId || page.view} onOpen={(id) => {
         if (id === "liked") navigate({ view: "liked" });
         else if (id === "downloads") navigate({ view: "downloads" });
         else navigate({ view: "playlist", playlistId: id });
-      }} onCreate={(name, description, cover) => { const playlist = library.create(name, description, cover); navigate({ view: "playlist", playlistId: playlist.id }); }} /><ResizeHandle label="library sidebar" min={280} max={420} value={libraryWidth} onChange={setLibraryWidth} snapCollapsed={librarySnapCollapsed} onSnapChange={setLibrarySnapCollapsed} /></>
+      }} onCreate={(name, description, cover) => { const playlist = library.create(name, description, cover); navigate({ view: "playlist", playlistId: playlist.id }); }} /><ResizeHandle label="library sidebar" min={280} max={420} value={libraryWidth} onChange={setLibraryWidth} onDraggingChange={setLibraryResizing} snapCollapsed={librarySnapCollapsed} onSnapChange={setLibrarySnapCollapsed} /></>
       <section ref={homeRef} className="home-view player-scroll">
         {page.view === "downloads" ? <Downloads saved={downloads.saved} jobs={downloads.jobs} loading={downloads.loading} error={downloads.error} onReload={downloads.reload} onRetry={downloads.download} onPlay={music.play} onArtist={(artist) => navigate({ view: "artist", artist })} current={music.track} playing={music.playing} /> : page.view === "album" && page.albumId ? <Album id={page.albumId} onBack={() => pageIndex > 0 ? goHistory(pageIndex - 1) : navigate({ view: "home" })} onPlay={music.play} onArtist={(artist) => navigate({ view: "artist", artist })} current={music.track} playing={music.playing} /> : page.view === "liked" || (page.view === "playlist" && library.playlists.some((item) => item.id === page.playlistId)) ? <Collection onBack={() => pageIndex > 0 ? goHistory(pageIndex - 1) : navigate({ view: "home" })} key={page.playlistId || page.view} kind={page.view === "liked" ? "liked" : "playlist"} playlist={library.playlists.find((item) => item.id === page.playlistId)} onArtist={(artist) => navigate({ view: "artist", artist })} onAlbum={(albumId) => navigate({ view: "album", albumId })} onAddTrack={library.add} savedTrackIds={savedTrackIds} tracks={page.view === "liked" ? library.liked : library.playlists.find((item) => item.id === page.playlistId)?.tracks || []} onPlay={music.play} current={music.track} playing={music.playing} /> : page.view === "playlist" && page.playlistId ? <CatalogPlaylistView id={page.playlistId} onBack={() => pageIndex > 0 ? goHistory(pageIndex - 1) : navigate({ view: "home" })} onPlay={music.play} onArtist={(artist) => navigate({ view: "artist", artist })} current={music.track} playing={music.playing} /> : page.view === "artist" && page.artist ? <Artist key={page.artist.artist_id || page.artist.artist} id={page.artist.artist_id || ""} name={page.artist.artist} onBack={() => pageIndex > 0 ? goHistory(pageIndex - 1) : navigate({ view: "home" })} onPlay={music.play} onArtist={(artist) => navigate({ view: "artist", artist })} onAlbum={(albumId) => navigate({ view: "album", albumId })} current={music.track} playing={music.playing} /> : lyricsOpen && music.track ? <Lyrics credit={music.lyricsCredit} seekVersion={music.seekVersion} lines={music.lyrics} plain={music.plainLyrics} loading={music.lyricsLoading} position={music.position} duration={music.duration} playing={music.lyricsPlaying && !fullscreen} track={music.track} onSeek={music.seek} /> : <Feed history={music.history} popular={music.popular} forYou={music.forYou} searchResults={results} albumResults={albumResults} artistResults={artistResults} playlistResults={playlistResults} searchLoading={searchLoading} searchError={searchError} searchQuery={query.trim()} searchCategory={page.category || "All"} onSearchCategory={setSearchCategory} onPlay={(track, tracks, options) => { if (query.trim()) saveSearch.current(query); music.play(track, tracks, options); }} mix={page.view === "mix" ? page.mix || null : null} onMix={(mix) => navigate(mix ? { view: "mix", mix } : { view: "home" })} onBack={() => pageIndex > 0 ? goHistory(pageIndex - 1) : navigate({ view: "home" })} onArtist={(artist) => { if (query.trim()) saveSearch.current(query); navigate({ view: "artist", artist }); }} onAlbum={(albumId) => { if (query.trim()) saveSearch.current(query); navigate({ view: "album", albumId }); }} onPlaylist={(playlistId) => { if (query.trim()) saveSearch.current(query); navigate({ view: "playlist", playlistId }); }} liked={library.liked} playlists={library.playlists} onLike={library.toggleLike} onAdd={library.add} current={music.track} playing={music.playing} queue={music.queue} onQueue={(track) => { if (query.trim()) saveSearch.current(query); music.setQueue((items) => items.some((item) => item.id === track.id) ? items : [...items, track]); }} />}
       </section>
-      {nowPlaying && <ResizeHandle invert label="now playing sidebar" min={240} max={480} value={nowPlayingWidth} onChange={setNowPlayingWidth} onDraggingChange={setResizing} snapCollapsed={nowPlayingSnapCollapsed} onSnapChange={setNowPlayingSnapCollapsed} />}
-      <aside className={`now-playing ${nowPlaying ? "" : "collapsed"} ${resizing ? "resizing" : ""}`} style={{ width: nowPlaying ? (nowPlayingSnapCollapsed ? 0 : nowPlayingWidth) : 56 }} inert={nowPlayingSnapCollapsed}>
-        {nowPlaying ? <div className="now-playing-content player-scroll">
+      <ResizeHandle invert label="now playing sidebar" min={240} max={480} value={nowPlayingWidth} onChange={setNowPlayingWidth} onDraggingChange={setNowPlayingResizing} snapCollapsed={nowPlayingSnapCollapsed} onSnapChange={setNowPlayingSnapCollapsed} />
+      <aside className={`now-playing${nowPlayingResizing ? " resizing" : ""}`} style={{ width: nowPlayingSnapCollapsed ? 0 : nowPlayingWidth }} inert={nowPlayingSnapCollapsed}>
+        <div className="now-playing-content player-scroll">
           {music.track ? <div className="now-track">
             <div className="now-hero">
               <NowArtwork track={music.track} playing={music.playing && !fullscreen} onOpen={() => setMediaViewer(true)} />
               <div className="now-heading now-heading-overlay">
-                <IconButton label="Close now playing view" onClick={() => setNowPlaying(false)}><PanelRight size={16} /></IconButton>
+                <IconButton label="Close now playing view" onClick={() => setNowPlayingSnapCollapsed(true)}><PanelRight size={16} /></IconButton>
                 <strong>Now playing</strong>
               </div>
             </div>
@@ -379,8 +379,8 @@ export function Player() {
             <div className="now-track-rest">
               <ArtistAbout track={music.track} onArtist={(artist) => navigate({ view: "artist", artist })} />
             </div>
-          </div> : <div className="now-heading"><IconButton label="Close now playing view" onClick={() => setNowPlaying(false)}><PanelRight size={16} /></IconButton><strong>Now playing</strong></div>}
-        </div> : <IconButton label="Open now playing view" onClick={() => setNowPlaying(true)}><ChevronLeft size={36} /></IconButton>}
+          </div> : <div className="now-heading"><IconButton label="Close now playing view" onClick={() => setNowPlayingSnapCollapsed(true)}><PanelRight size={16} /></IconButton><strong>Now playing</strong></div>}
+        </div>
       </aside>
     </div>
     {mediaViewer && music.track && <ArtworkViewer track={music.track} onClose={() => setMediaViewer(false)} />}

@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { Tooltip } from "../../../shared/ui/Tooltip";
 
 const collapseOvershoot = 100;
 const collapseHoldMs = 250;
+const openThreshold = 16;
 
 export function ResizeHandle({ invert = false, label, max, min, onChange, onDraggingChange, snapCollapsed, onSnapChange, value }: {
   invert?: boolean;
@@ -15,7 +17,7 @@ export function ResizeHandle({ invert = false, label, max, min, onChange, onDrag
   value: number;
 }) {
   const [dragging, setDragging] = useState(false);
-  const startRef = useRef<{ pointerId: number; width: number; x: number } | null>(null);
+  const startRef = useRef<{ pointerId: number; width: number; x: number; collapsed: boolean } | null>(null);
 
   useEffect(() => {
     if (!dragging) return;
@@ -33,8 +35,15 @@ export function ResizeHandle({ invert = false, label, max, min, onChange, onDrag
     const move = (event: PointerEvent) => {
       const start = startRef.current;
       if (!start || event.pointerId !== start.pointerId) return;
+      const direction = invert ? -1 : 1;
       const delta = event.clientX - start.x;
-      const width = start.width + (invert ? -delta : delta);
+      if (start.collapsed) {
+        if (delta * direction < openThreshold) return;
+        start.collapsed = false;
+        start.x += openThreshold * direction;
+        onSnapChange(false);
+      }
+      const width = start.width + (event.clientX - start.x) * direction;
       onChange(Math.min(max, Math.max(min, width)));
       if (width > min - collapseOvershoot) {
         cancelCollapse();
@@ -69,34 +78,37 @@ export function ResizeHandle({ invert = false, label, max, min, onChange, onDrag
     };
   }, [dragging, invert, max, min, onChange, onDraggingChange, onSnapChange]);
 
-  if (snapCollapsed) {
-    const restoreLabel = `Open ${label}`;
-    return <button aria-label={restoreLabel} title={restoreLabel} className="resize-handle resize-handle-collapsed" type="button" onClick={() => onSnapChange(false)} />;
-  }
-
   return (
-    <div
-      aria-label={`Resize ${label}`}
-      aria-orientation="vertical"
-      aria-valuemax={max}
-      aria-valuemin={min}
-      aria-valuenow={Math.round(value)}
-      className="resize-handle"
-      role="separator"
-      tabIndex={0}
-      onKeyDown={(event) => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-        event.preventDefault();
-        const direction = event.key === "ArrowRight" ? 1 : -1;
-        onChange(Math.min(max, Math.max(min, value + (invert ? -direction : direction) * (event.shiftKey ? 24 : 8))));
-      }}
-      onPointerDown={(event) => {
-        if (event.button !== 0 || startRef.current) return;
-        event.preventDefault();
-        startRef.current = { pointerId: event.pointerId, width: value, x: event.clientX };
-        onDraggingChange?.(true);
-        setDragging(true);
-      }}
-    />
+    <Tooltip label={`Drag ${invert ? "left" : "right"} to open ${label}`} enabled={snapCollapsed && !dragging} anchorToPointer>
+      <div
+        aria-label={`${snapCollapsed ? "Open" : "Resize"} ${label}`}
+        aria-orientation="vertical"
+        aria-valuemax={max}
+        aria-valuemin={0}
+        aria-valuenow={snapCollapsed ? 0 : Math.round(value)}
+        className={`resize-handle${snapCollapsed ? " resize-handle-collapsed" : ""}`}
+        data-invert={invert || undefined}
+        role="separator"
+        tabIndex={0}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+          event.preventDefault();
+          const direction = event.key === "ArrowRight" ? 1 : -1;
+          const delta = invert ? -direction : direction;
+          if (snapCollapsed) {
+            if (delta > 0) onSnapChange(false);
+            return;
+          }
+          onChange(Math.min(max, Math.max(min, value + delta * (event.shiftKey ? 24 : 8))));
+        }}
+        onPointerDown={(event) => {
+          if (event.button !== 0 || startRef.current) return;
+          event.preventDefault();
+          startRef.current = { pointerId: event.pointerId, width: value, x: event.clientX, collapsed: snapCollapsed };
+          if (!snapCollapsed) onDraggingChange?.(true);
+          setDragging(true);
+        }}
+      />
+    </Tooltip>
   );
 }

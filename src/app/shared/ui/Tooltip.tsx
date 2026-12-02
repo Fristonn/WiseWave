@@ -16,15 +16,18 @@ export function Tooltip({
   children,
   className = "",
   enabled = true,
+  anchorToPointer = false,
 }: {
   label: string;
   children: ReactNode;
   className?: string;
   enabled?: boolean;
+  anchorToPointer?: boolean;
 }) {
   const ref = useRef<HTMLElement>(null);
   const tooltipRef = useRef<HTMLSpanElement>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pointer = useRef<{ clientX: number; clientY: number } | null>(null);
   const [position, setPosition] = useState<{ x: number; y: number; below: boolean } | null>(null);
   const [engaged, setEngaged] = useState(false);
   const id = useId();
@@ -36,18 +39,25 @@ export function Tooltip({
     setEngaged(false);
   };
 
-  const show = () => {
+  const trackPointer = ({ clientX, clientY }: { clientX: number; clientY: number }) => {
+    if (anchorToPointer) pointer.current = { clientX, clientY };
+  };
+
+  const show = (event: { clientX: number; clientY: number }) => {
     if (!enabled || !label) return;
+    trackPointer(event);
     setEngaged(true);
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => {
       const rect = ref.current?.getBoundingClientRect();
       if (rect) {
         const zoom = Number.parseFloat(getComputedStyle(document.documentElement).zoom) || 1;
-        const top = rect.top / zoom;
+        const target = anchorToPointer ? pointer.current : null;
+        const top = (target?.clientY ?? rect.top) / zoom;
+        const bottom = (target?.clientY ?? rect.bottom) / zoom;
         setPosition({
-          x: (rect.left + rect.width / 2) / zoom,
-          y: top < 48 ? rect.bottom / zoom + 9 : top - 9,
+          x: (target?.clientX ?? (rect.left + rect.width / 2)) / zoom,
+          y: top < 48 ? bottom + 9 : top - 9,
           below: top < 48,
         });
       }
@@ -112,8 +122,12 @@ export function Tooltip({
           },
           onPointerEnter: (event: any) => {
             child.props.onPointerEnter?.(event);
-            if (event.pointerType !== "touch") show();
+            if (event.pointerType !== "touch") show(event);
           },
+          onPointerMove: anchorToPointer ? (event: React.PointerEvent) => {
+            child.props.onPointerMove?.(event);
+            trackPointer(event);
+          } : child.props.onPointerMove,
           onPointerLeave: (event: any) => {
             child.props.onPointerLeave?.(event);
             hide();
@@ -142,8 +156,9 @@ export function Tooltip({
       ref={ref as any}
       className={`tooltip-trigger ${className}`}
       onPointerEnter={(event) => {
-        if (event.pointerType !== "touch") show();
+        if (event.pointerType !== "touch") show(event);
       }}
+      onPointerMove={anchorToPointer ? trackPointer : undefined}
       onPointerLeave={hide}
       onPointerDown={hide}
       onBlur={hide}
