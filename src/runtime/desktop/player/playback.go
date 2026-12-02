@@ -31,6 +31,7 @@ type Playback struct {
 	player          *audio.Player
 	decoder         audio.Decoder
 	streamBuf       *streamBuffer
+	outputLatency   audioOutputLatency
 	version         uint64
 	endVersion      uint64
 	endWatch        func()
@@ -700,14 +701,15 @@ func (p *Playback) State() PlaybackState {
 		bufferAhead = decoder.BufferAhead(p.bitrate)
 		aacBuffering = decoder.waiting.Load()
 	}
+	playing := p.player.Playing()
 	latencyMs := 0
-	if p.player.Playing() {
-		latencyMs = 40
+	if playing {
+		latencyMs = p.outputLatency.milliseconds()
 	}
 	return PlaybackState{
 		TrackID:     p.currentID,
 		Duration:    duration,
-		Playing:     p.player.Playing(),
+		Playing:     playing,
 		Ended:       p.ended,
 		Position:    pos,
 		Error:       p.err,
@@ -716,7 +718,7 @@ func (p *Playback) State() PlaybackState {
 		SampleRate:  sampleRate,
 		Channels:    channels,
 		BufferAhead: bufferAhead,
-		Buffering:   p.player.Playing() && ((p.streamBuf != nil && p.streamBuf.waiting.Load() > 0) || aacBuffering),
+		Buffering:   playing && ((p.streamBuf != nil && p.streamBuf.waiting.Load() > 0) || aacBuffering),
 		LatencyMs:   latencyMs,
 		LoudnessDb:  p.loudness,
 	}
