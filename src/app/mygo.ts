@@ -500,6 +500,9 @@ export const Music = {
   listDownloads(): Promise<OfflineTrack[]> {
     return call("Music.ListDownloads");
   },
+  lookupLink(raw: string): Promise<Track | null> {
+    return call("Music.LookupLink", raw);
+  },
   lyrics(title: string, artist: string, album: string, duration: number, id: string): Promise<Record | null> {
     return call("Music.Lyrics", title, artist, album, duration, id);
   },

@@ -25,7 +25,6 @@ import (
 
 var videoID = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
 var spotifyTrackID = regexp.MustCompile(`^[A-Za-z0-9]{22}$`)
-var trackTextNoise = regexp.MustCompile(`[^a-z0-9 ]+`)
 var audioErrorURL = regexp.MustCompile(`https?://[^\s"'<>]+`)
 
 func audioFailureDiagnostic(err error) string {
@@ -67,90 +66,65 @@ func NewMusicWithTokens(tokens func(context.Context, string, string) (string, st
 }
 
 func (m *Music) ResolveLink(raw string) (*models.Track, error) {
+	return m.lookupLink(raw, true)
+}
+
+func (m *Music) LookupLink(raw string) (*models.Track, error) {
+	return m.lookupLink(raw, false)
+}
+
+func (m *Music) lookupLink(raw string, matchSpotify bool) (*models.Track, error) {
 	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || parsed.Scheme != "https" || parsed.User != nil {
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil || (parsed.Port() != "" && parsed.Port() != "443") {
 		return nil, errors.New("unsupported music link")
 	}
 	host := strings.ToLower(strings.TrimPrefix(parsed.Hostname(), "www."))
-	var title, artist string
+	parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
 	switch host {
+	case "music.youtube.com":
+		id := parsed.Query().Get("v")
+		if len(parts) != 1 || parts[0] != "watch" || !videoID.MatchString(id) {
+			return nil, errors.New("unsupported YouTube Music link")
+		}
+		return m.client.MusicClient.TrackByVideoID(ctx, id)
 	case "open.spotify.com":
-		parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
 		if len(parts) == 3 && strings.HasPrefix(parts[0], "intl-") {
 			parts = parts[1:]
 		}
-		if len(parts) < 2 || parts[0] != "track" || !spotifyTrackID.MatchString(parts[1]) {
+		if len(parts) != 2 || parts[0] != "track" || !spotifyTrackID.MatchString(parts[1]) {
 			return nil, errors.New("unsupported Spotify link")
 		}
 		track, err := m.spotify.GetTrack(parts[1])
 		if err != nil {
 			return nil, errors.New("Spotify track could not be read")
 		}
-		title, artist = track.Title, track.Artist
+		if !matchSpotify {
+			return track, nil
+		}
+		return spotify.MatchPlaybackTrack(ctx, *track, m.client, m.saavn, m.gaana)
 	case "gaana.com":
-		parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
-		if len(parts) != 2 || parts[0] != "song" {
+		if len(parts) != 2 || parts[0] != "song" || !validSourceID("gaana:"+parts[1], "gaana:") {
 			return nil, errors.New("unsupported Gaana link")
 		}
-		title = strings.ReplaceAll(parts[1], "-", " ")
+		track, err := m.gaana.GetTrackBySlug(ctx, parts[1])
+		if err != nil {
+			return nil, errors.New("Gaana track could not be read")
+		}
+		return track, nil
 	case "jiosaavn.com":
-		parts := strings.Split(strings.Trim(parsed.Path, "/"), "/")
-		if len(parts) < 3 || parts[0] != "song" {
+		if len(parts) != 3 || parts[0] != "song" || !validSourceID("saavn:"+parts[2], "saavn:") {
 			return nil, errors.New("unsupported JioSaavn link")
 		}
-		title = strings.ReplaceAll(parts[1], "-", " ")
+		track, err := m.saavn.GetTrackByToken(ctx, parts[2])
+		if err != nil {
+			return nil, errors.New("JioSaavn track could not be read")
+		}
+		return track, nil
 	default:
 		return nil, errors.New("unsupported music link")
 	}
-	if title == "" {
-		return nil, errors.New("music link has no track title")
-	}
-	query := strings.TrimSpace(title + " " + artist)
-	candidates := make([]models.Track, 0, 12)
-	if tracks, err := m.client.Search(query); err == nil {
-		candidates = append(candidates, tracks...)
-	}
-	if tracks, err := m.saavn.Search(query); err == nil {
-		candidates = append(candidates, tracks...)
-	}
-	if tracks, err := m.gaana.Search(query); err == nil {
-		candidates = append(candidates, tracks...)
-	}
-	if len(candidates) == 0 {
-		return nil, errors.New("no playable match found for this link")
-	}
-	best := -1
-	bestScore := -1
-	needle := normalizeTrackText(title)
-	for i := range candidates {
-		candidate := &candidates[i]
-		if !validTrackID(candidate.ID) {
-			continue
-		}
-		candidateTitle := normalizeTrackText(candidate.Title)
-		if candidateTitle == "" {
-			continue
-		}
-		score := 0
-		if candidateTitle == needle {
-			score += 100
-		}
-		if artist != "" && strings.Contains(normalizeTrackText(candidate.Artist), normalizeTrackText(artist)) {
-			score += 25
-		}
-		if score > bestScore {
-			best, bestScore = i, score
-		}
-	}
-	if best < 0 || bestScore < 100 {
-		return nil, errors.New("no playable match found for this link")
-	}
-	return &candidates[best], nil
-}
-
-func normalizeTrackText(value string) string {
-	value = strings.ToLower(value)
-	return strings.Join(strings.Fields(trackTextNoise.ReplaceAllString(value, " ")), " ")
 }
 
 func (m *Music) resolveAudio(ctx context.Context, id string, maxBitrate int) (*innertube.ResolvedAudioStream, error) {
