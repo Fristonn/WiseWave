@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from "react";
 import { isMyGo } from "mygo-runtime";
 import { Discord, Playback, TrayControl, events, type DiscordProfile, type SpotifyImportResult, type YouTubeImportResult, type Track } from "../../mygo";
 import { preferredArtworkURL } from "../../shared/ui/Artwork";
@@ -33,6 +33,8 @@ import { DeleteConfirmation } from "../player/library/PlaylistMenu";
 import type { LibraryAddNotice } from "../player/library/useLibrary";
 import { YouTubeConnection, YouTubeIcon } from "../accounts/YouTube/YouTubeConnection";
 import { SpotifyConnection, SpotifyIcon } from "../accounts/Spotify/SpotifyConnection";
+
+type AboutPage = "about" | "licenses" | "lyrics";
 
 function formatTime(value: number) {
   const seconds = Math.max(0, Math.floor(value));
@@ -70,7 +72,7 @@ function ZoomControl() {
 
 export interface SettingsProps {
   onClose: () => void;
-  onClearHistory: () => boolean;
+  onClearHistory: () => Promise<boolean>;
   discordEnabled: boolean;
   onDiscordEnabled: (value: boolean) => void;
   privateListening?: boolean;
@@ -124,7 +126,7 @@ const DEFAULT_SETTINGS = {
 type SettingsState = typeof DEFAULT_SETTINGS;
 
 const clearConfirmations = {
-  hist: { title: "Clear recently played songs?", description: "This will remove the songs from your recently played list." },
+  hist: { title: "Clear recently played songs?", description: "This clears your recently played list and the preferences learned from playback." },
   searchHistory: { title: "Clear recent searches?", description: "This will remove the searches saved in WiseWave." },
   cache: { title: "Clear cached songs?", description: "This will remove temporarily cached songs. Your downloads won't be affected." },
 };
@@ -272,7 +274,7 @@ const SETTINGS_SECTIONS: Record<string, SettingSectionDef> = {
       {
         h: "History",
         r: [
-          { l: "Clear recently played songs", d: "Remove your recently played songs.", a: "hist", b: "Clear", t: "btn" },
+          { l: "Clear recently played songs", d: "Remove recent songs and preferences learned from playback.", a: "hist", b: "Clear", t: "btn" },
           { l: "Clear recent searches", d: "Remove the searches saved in WiseWave.", a: "searchHistory", b: "Clear", t: "btn" },
         ],
       },
@@ -362,12 +364,11 @@ export function Settings({
 
   const [activeSection, setActiveSection] = useState<string>("appearance");
   const [discordProfile, setDiscordProfile] = useState<DiscordProfile | null>(null);
-  const [showLicenses, setShowLicenses] = useState(false);
+  const [aboutPage, setAboutPage] = useState<AboutPage>("about");
   const [clearTarget, setClearTarget] = useState<keyof typeof clearConfirmations | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const [cacheRevision, setCacheRevision] = useState(0);
   const [cacheCount, setCacheCount] = useState<number | "error" | null>(null);
-  const [showLyricsSources, setShowLyricsSources] = useState(false);
   const [query, setQuery] = useState("");
   const showCacheCount = activeSection === "privacy" || Boolean(query.trim());
   useEffect(() => {
@@ -391,6 +392,21 @@ export function Settings({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const mainRef = useRef<HTMLElement | null>(null);
+  const focusAboutPage = useRef(false);
+  const openAboutPage = (page: AboutPage) => {
+    focusAboutPage.current = true;
+    setAboutPage(page);
+  };
+
+  useLayoutEffect(() => {
+    if (!focusAboutPage.current) return;
+    focusAboutPage.current = false;
+    const main = mainRef.current;
+    if (!main) return;
+    main.scrollTop = 0;
+    main.querySelector<HTMLElement>(".settings-about-panel:not([inert]) [data-about-focus]")?.focus({ preventScroll: true });
+  }, [aboutPage]);
+
   const showSnackbar = useSnackbar();
   const [openingUpdater, setOpeningUpdater] = useState(false);
   const [updateStatus, setUpdateStatus] = useState("");
@@ -407,10 +423,10 @@ export function Settings({
   }, []);
 
   useEffect(() => {
-    if (canCheckForUpdates && activeSection === "about" && !showLicenses && !query.trim()) {
+    if (canCheckForUpdates && activeSection === "about" && aboutPage === "about" && !query.trim()) {
       void refreshUpdateStatus();
     }
-  }, [activeSection, canCheckForUpdates, query, refreshUpdateStatus, showLicenses]);
+  }, [aboutPage, activeSection, canCheckForUpdates, query, refreshUpdateStatus]);
 
   const updateStatusText = !canCheckForUpdates || updateStatus === "unavailable"
     ? "update checks are unavailable in this build"
@@ -427,7 +443,6 @@ export function Settings({
       showSnackbar({ text: "couldn't open the update window" });
     } finally {
       setOpeningUpdater(false);
-      void refreshUpdateStatus();
     }
   };
 
@@ -500,12 +515,10 @@ export function Settings({
 
   const updateSetting = <K extends keyof SettingsState>(key: K, value: SettingsState[K]) => {
     if (key === "hist" && value === false) {
-      if (!onClearHistory()) {
-        setNote("couldn't clear your recently played songs");
-        return;
-      }
-      saveSetting(key, value);
-      setNote("recently played songs cleared");
+      void onClearHistory().then((cleared) => {
+        if (cleared) saveSetting(key, value);
+        setNote(cleared ? "recently played songs cleared" : "couldn't clear your recently played songs");
+      });
       return;
     }
     if (key === "startup") {
@@ -543,7 +556,7 @@ export function Settings({
   const confirmClear = () => {
     setClearTarget(null);
     if (clearTarget === "cache") void clearCache();
-    else if (clearTarget === "hist") setNote(onClearHistory() ? "recently played songs cleared" : "couldn't clear your recently played songs");
+    else if (clearTarget === "hist") void onClearHistory().then((cleared) => setNote(cleared ? "recently played songs cleared" : "couldn't clear your recently played songs"));
     else if (clearTarget === "searchHistory") setNote(clearSearchHistory() ? "recent searches cleared" : "couldn't clear your recent searches");
   };
 
@@ -664,7 +677,7 @@ export function Settings({
         const options = (r.o || []).map((option) => lyricsStyle ? {
           value: option,
           label: option === "Focus" ? "Line Focus" : "Word Flow",
-          description: option === "Focus" ? "Lines grow into focus and fade with distance." : "Words fill as they play as lines glide into view.",
+          description: option === "Focus" ? "The current line stands out." : "Words light up as they’re sung.",
         } : { value: option, label: option });
         const value = String(val);
         const displayValue = startup && val === null ? "checking?"
@@ -740,7 +753,7 @@ export function Settings({
 
     return (
       <div className="settings-in">
-        {matchesAbout && <button className="settings-about-search" type="button" onClick={() => { setQuery(""); setActiveSection("about"); setShowLicenses(false); setShowLyricsSources(false); }}>About WiseWave <ChevronRight size={17} /></button>}
+        {matchesAbout && <button className="settings-about-search" type="button" onClick={() => { setQuery(""); setActiveSection("about"); setAboutPage("about"); }}>About WiseWave <ChevronRight size={17} /></button>}
         {matches.map((item) => (
           <div key={item.title}>
             <h2>{item.title}</h2>
@@ -756,6 +769,11 @@ export function Settings({
   const currentSection = SETTINGS_SECTIONS[activeSection] || SETTINGS_SECTIONS.appearance;
   const HeaderIcon = query.trim() ? Search : NAV_ICONS[activeSection as keyof typeof NAV_ICONS] || Palette;
   const showHeaderContent = Boolean(query.trim()) || !["youtube", "spotify", "discord"].includes(activeSection);
+  const showAbout = activeSection === "about" && !query.trim();
+  const headerTitle = query.trim() ? "Search"
+    : showAbout && aboutPage === "licenses" ? "Open source licenses"
+    : showAbout && aboutPage === "lyrics" ? "Lyrics sources"
+    : currentSection.t;
 
   const discordPreviewData = useMemo(() => {
     const cover = track?.album_art_url ? preferredArtworkURL(track.album_art_url, 152) : "";
@@ -808,8 +826,7 @@ export function Settings({
                   onClick={() => {
                     setQuery("");
                     setActiveSection(id);
-                    setShowLicenses(false);
-                    setShowLyricsSources(false);
+                    setAboutPage("about");
                     if (mainRef.current) mainRef.current.scrollTop = 0;
                   }}
                 >
@@ -824,45 +841,53 @@ export function Settings({
 
       <div className="settings-body">
         <header className="settings-header">
-          {showHeaderContent && <div className="settings-header-content"><span className="settings-header-icon" aria-hidden="true"><HeaderIcon size={18} /></span><strong>{query.trim() ? "Search" : showLicenses && activeSection === "about" ? showLyricsSources ? "Lyrics sources" : "Open source licenses" : currentSection.t}</strong></div>}
+          {showHeaderContent && <div className="settings-header-content"><span className="settings-header-icon" aria-hidden="true"><HeaderIcon size={18} /></span><strong>{headerTitle}</strong></div>}
           <button className="settings-close" type="button" onClick={closeSettings} aria-label="Close settings"><X size={20} /></button>
         </header>
-      <main className="settings-main player-scroll" ref={mainRef}>
-        {query.trim() ? (
-          renderSearchResults()
-        ) : (
-          <div className="settings-in">
-
-            {activeSection === "about" && (showLicenses ? <div className="settings-about-licenses">
-              {showLyricsSources ? <>
-                <button className="settings-about-back" type="button" onClick={() => { setShowLyricsSources(false); if (mainRef.current) mainRef.current.scrollTop = 0; }}><ChevronLeft size={17} aria-hidden="true" />Open source licenses</button>
-                <div className="settings-licenses-heading"><h1>Lyrics sources</h1><p>Sources and communities that provide lyrics in WiseWave.</p></div>
-                <div className="settings-license-list settings-source-list">{Object.entries(LYRIC_SOURCES).map(([id, source]) => <a key={id} href={source.url} target="_blank" rel="noopener noreferrer"><span><strong>{source.name}</strong></span><ExternalLink size={17} /></a>)}</div>
-              </> : <>
-                <button className="settings-about-back" type="button" onClick={() => setShowLicenses(false)}><ChevronLeft size={17} aria-hidden="true" />About</button>
+      <main className={`settings-main player-scroll${showAbout ? " settings-about-main" : ""}`} ref={mainRef}>
+        {showAbout ? (
+          <div className="settings-about-pages" data-page={aboutPage}>
+            <div className="settings-about-panel" data-about-page="about" inert={aboutPage !== "about"}>
+              <div className="settings-in settings-about">
+                <section className="settings-update-card" aria-label="App updates">
+                  <div className="settings-update-info">
+                    <strong>WiseWave <span className="settings-update-version">{appVersion}</span></strong>
+                    <small aria-live="polite">{updateStatusText}</small>
+                  </div>
+                  <button className="settings-btn" type="button" disabled={!canCheckForUpdates || updateStatus === "unavailable" || openingUpdater} aria-label="Check for updates" aria-busy={openingUpdater} onClick={() => void checkForUpdates()}>
+                    {openingUpdater ? <Classic aria-hidden="true" /> : <><RefreshCw size={16} aria-hidden="true" />Check for updates</>}
+                  </button>
+                </section>
+                <button type="button" data-about-focus onClick={() => openAboutPage("licenses")}><BookOpen size={21} /><span><strong>Open source licenses</strong><small>Licenses and notices for included components</small></span><ChevronRight size={19} /></button>
+              </div>
+            </div>
+            <div className="settings-about-panel" data-about-page="licenses" inert={aboutPage !== "licenses"}>
+              <div className="settings-in settings-about-licenses">
+                <button className="settings-about-back" type="button" data-about-focus onClick={() => openAboutPage("about")}><ChevronLeft size={17} aria-hidden="true" />About</button>
                 <div className="settings-licenses-heading"><h1>Open source licenses</h1><p>Licenses and notices for included components.</p></div>
                 <section className="settings-lyrics-credits" aria-labelledby="lyrics-credits-title">
                   <h2 id="lyrics-credits-title">Lyrics credits</h2>
                   <p>Thanks to the people and communities who provide lyrics for WiseWave.</p>
-                  <button type="button" onClick={() => { setShowLyricsSources(true); if (mainRef.current) mainRef.current.scrollTop = 0; }}>See all sources <ChevronRight size={17} /></button>
+                  <button type="button" onClick={() => openAboutPage("lyrics")}>See all sources <ChevronRight size={17} /></button>
                 </section>
                 <div className="settings-license-list">{LICENSES.map((entry) => <details key={entry.name}>
                   <summary><span><strong>{entry.name}</strong><small>{entry.license}</small></span><ChevronRight size={18} /></summary>
                   <pre>{entry.text}</pre>
                 </details>)}</div>
-              </>}
-            </div> : <div className="settings-about">
-              <section className="settings-update-card" aria-label="App updates">
-                <div className="settings-update-info">
-                  <strong>WiseWave <span className="settings-update-version">{appVersion}</span></strong>
-                  <small aria-live="polite">{updateStatusText}</small>
-                </div>
-                <button className="settings-btn" type="button" disabled={!canCheckForUpdates || updateStatus === "unavailable" || openingUpdater} aria-label="Check for updates" aria-busy={openingUpdater} onClick={() => void checkForUpdates()}>
-                  {openingUpdater ? <Classic aria-hidden="true" /> : <><RefreshCw size={16} aria-hidden="true" />Check for updates</>}
-                </button>
-              </section>
-              <button type="button" onClick={() => { setShowLicenses(true); if (mainRef.current) mainRef.current.scrollTop = 0; }}><BookOpen size={21} /><span><strong>Open source licenses</strong><small>Licenses and notices for included components</small></span><ChevronRight size={19} /></button>
-            </div>)}
+              </div>
+            </div>
+            <div className="settings-about-panel" data-about-page="lyrics" inert={aboutPage !== "lyrics"}>
+              <div className="settings-in settings-about-licenses">
+                <button className="settings-about-back" type="button" data-about-focus onClick={() => openAboutPage("licenses")}><ChevronLeft size={17} aria-hidden="true" />Open source licenses</button>
+                <div className="settings-licenses-heading"><h1>Lyrics sources</h1><p>Sources and communities that provide lyrics in WiseWave.</p></div>
+                <div className="settings-license-list settings-source-list">{Object.entries(LYRIC_SOURCES).map(([id, source]) => <a key={id} href={source.url} target="_blank" rel="noopener noreferrer"><span><strong>{source.name}</strong></span><ExternalLink size={17} /></a>)}</div>
+              </div>
+            </div>
+          </div>
+        ) : query.trim() ? (
+          renderSearchResults()
+        ) : (
+          <div className="settings-in">
 
             {currentSection.pre === "youtube" && <YouTubeConnection onImport={onImportYouTube} />}
 

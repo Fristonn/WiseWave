@@ -1,32 +1,61 @@
 import { Music, type Track } from "../../../mygo";
+import { cachedRelations, diversifyTracks, loadTaste, rankTaste, uniqueRecommendations } from "../personalization/taste";
 
-const relatedCache = new Map<string, Track[]>();
+const relatedTTL = 7 * 86_400_000;
+const relatedCache = new Map<string, { tracks: Track[]; expiresAt: number }>();
 const relatedRequests = new Map<string, Promise<Track[]>>();
 
-export function loadRelatedTracks(id: string, refresh = false) {
+function getCachedRelatedTracks(id: string): Track[] | undefined {
+  if (!/^[A-Za-z0-9_-]{11}$/.test(id)) return [];
   const cached = relatedCache.get(id);
+  if (cached && cached.expiresAt > Date.now()) return cached.tracks;
+  const saved = cachedRelations(id);
+  if (saved && Date.now() - saved.fetchedAt < relatedTTL) return saved.tracks;
+}
+
+export function loadRelatedTracks(id: string, refresh = false) {
+  if (!/^[A-Za-z0-9_-]{11}$/.test(id)) return Promise.resolve([]);
+  const cached = getCachedRelatedTracks(id);
   if (cached && !refresh) return Promise.resolve(cached);
   const pending = relatedRequests.get(id);
   if (pending) return pending;
-  const request = Music.related(id).then((tracks) => {
+  const request = loadTaste().then(async () => {
+    const existing = getCachedRelatedTracks(id);
+    if (existing && !refresh) return existing;
+    const tracks = await Music.related(id);
     const related = (tracks ?? []).filter((track) => track.id !== id);
-    if (relatedCache.size >= 64) relatedCache.delete(relatedCache.keys().next().value!);
-    relatedCache.set(id, related);
+    relatedCache.delete(id);
+    if (relatedCache.size >= 64) {
+      const oldest = relatedCache.keys().next().value;
+      if (oldest !== undefined) relatedCache.delete(oldest);
+    }
+    relatedCache.set(id, { tracks: related, expiresAt: Date.now() + (related.length ? relatedTTL : 60_000) });
     return related;
+  }).catch((error: unknown) => {
+    const previous = relatedCache.get(id)?.tracks ?? cachedRelations(id)?.tracks;
+    if (previous?.length) return previous;
+    throw error;
   }).finally(() => relatedRequests.delete(id));
   relatedRequests.set(id, request);
   return request;
 }
 
-export async function loadMix(track: Track) {
-  return [track, ...await loadRelatedTracks(track.id)];
+function assembleMix(track: Track, related: Track[], liked: Track[], fallback: Track[], neutral: boolean) {
+  const relevance = new Map(related.map((item, position) => [item.id, 3 / (1 + position / 8)]));
+  const candidates = uniqueRecommendations([...related, ...fallback], [track]);
+  const ranked = rankTaste(candidates, liked, [track], neutral, { relevance, discovery: true });
+  return [track, ...diversifyTracks(ranked, 24)];
 }
 
-export function cachedMix(track: Track) {
-  const related = relatedCache.get(track.id);
-  return related ? [track, ...related] : undefined;
+export function cachedMix(track: Track, liked: Track[], fallback: Track[], neutral: boolean): Track[] | undefined {
+  const related = getCachedRelatedTracks(track.id);
+  if (related) return assembleMix(track, related, liked, fallback, neutral);
 }
 
-export function clearRelatedTracks(id: string) {
-  relatedCache.delete(id);
+export async function loadMix(track: Track, liked: Track[] = [], fallback: Track[] = [], neutral = false, refresh = false) {
+  const related = await loadRelatedTracks(track.id, refresh).catch((error: unknown) => {
+    if (fallback.length) return [];
+    throw error;
+  });
+  return assembleMix(track, related, liked, fallback, neutral);
 }

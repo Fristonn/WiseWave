@@ -15,8 +15,11 @@ export function SettingsDropdown({ label, value, displayValue, options, open, di
   onSelect: (value: string) => void;
 }) {
   const menuId = useId();
+  const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
+  const changeOpen = useRef(onOpenChange);
+  changeOpen.current = onOpenChange;
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -45,9 +48,14 @@ export function SettingsDropdown({ label, value, displayValue, options, open, di
     const observer = new ResizeObserver(place);
     observer.observe(viewport);
     viewport.addEventListener("scroll", place, { passive: true });
+    const dismissOutside = (event: PointerEvent) => {
+      if (event.target instanceof Node && !root.current?.contains(event.target)) changeOpen.current(false);
+    };
+    document.addEventListener("pointerdown", dismissOutside);
     return () => {
       observer.disconnect();
       viewport.removeEventListener("scroll", place);
+      document.removeEventListener("pointerdown", dismissOutside);
     };
   }, [open]);
 
@@ -56,10 +64,10 @@ export function SettingsDropdown({ label, value, displayValue, options, open, di
     onOpenChange(false);
   };
 
-  return <div className="settings-dd" onBlur={(event) => {
+  return <div ref={root} className="settings-dd" onBlur={(event) => {
     if (open && event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) onOpenChange(false);
   }}>
-    <button ref={trigger} type="button" className="settings-ddb" aria-label={`${label}, ${displayValue}`} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? menuId : undefined} aria-busy={busy} disabled={disabled} onClick={() => onOpenChange(!open)} onKeyDown={(event) => {
+    <button ref={trigger} type="button" className="settings-ddb" aria-label={`${label}, ${displayValue}`} aria-haspopup="listbox" aria-expanded={open} aria-controls={menuId} aria-busy={busy} disabled={disabled} onClick={() => onOpenChange(!open)} onKeyDown={(event) => {
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault();
         onOpenChange(true);
@@ -67,7 +75,7 @@ export function SettingsDropdown({ label, value, displayValue, options, open, di
     }}>
       <span>{displayValue}</span><ChevronDown size={15} aria-hidden="true" />
     </button>
-    {open && <ul ref={list} id={menuId} className="settings-dd-menu player-scroll" role="listbox" aria-label={label} onKeyDown={(event) => {
+    <ul ref={list} id={menuId} className="settings-dd-menu dropdown-surface player-scroll" role="listbox" aria-label={label} hidden={!open} inert={!open} onKeyDown={(event) => {
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -102,6 +110,6 @@ export function SettingsDropdown({ label, value, displayValue, options, open, di
           {option.value === value && <Check size={16} strokeWidth={2.4} aria-hidden="true" />}
         </button>
       </li>)}
-    </ul>}
+    </ul>
   </div>;
 }

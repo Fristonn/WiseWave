@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Check, ListFilter, ListMusic, Plus, Search } from "lucide-react";
 import type { LibraryTrack, Playlist } from "./useLibrary";
 import { PlaylistArtwork, PlaylistArtworkPlaceholder } from "./PlaylistArtwork";
@@ -40,6 +40,8 @@ export function Library({ width, snapCollapsed, resizing, liked, playlists, acti
   const [sortOpen, setSortOpen] = useState(false);
   const [sort, setSort] = useState<LibrarySort>(readLibrarySort);
   const sortRef = useRef<HTMLDivElement>(null);
+  const sortTrigger = useRef<HTMLButtonElement>(null);
+  const sortMenuId = useId();
   useEffect(() => {
     const syncSort = (event: StorageEvent) => { if (event.key === librarySortKey || event.key === null) setSort(readLibrarySort()); };
     window.addEventListener("storage", syncSort);
@@ -48,13 +50,14 @@ export function Library({ width, snapCollapsed, resizing, liked, playlists, acti
   const selectSort = (option: LibrarySort) => {
     setSort(option);
     try { localStorage.setItem(librarySortKey, option); } catch {}
+    sortTrigger.current?.focus({ preventScroll: true });
     setSortOpen(false);
   };
   useEffect(() => {
     if (!sortOpen) return;
     const onPointerDown = (event: PointerEvent) => { if (!sortRef.current?.contains(event.target as Node)) setSortOpen(false); };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") { setSortOpen(false); sortRef.current?.querySelector<HTMLButtonElement>(".library-sort")?.focus(); }
+      if (event.key === "Escape") { setSortOpen(false); sortTrigger.current?.focus({ preventScroll: true }); }
       if ((event.key === "ArrowDown" || event.key === "ArrowUp") && sortRef.current?.contains(document.activeElement)) {
         const options = Array.from(sortRef.current.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
         const index = options.indexOf(document.activeElement as HTMLButtonElement);
@@ -82,7 +85,20 @@ export function Library({ width, snapCollapsed, resizing, liked, playlists, acti
 
   return <aside className={`library${resizing ? " resizing" : ""}`} style={{ width: snapCollapsed ? 0 : width }} inert={snapCollapsed}>
     <div className="library-heading"><span>Your Library</span><div className="library-actions"><Tooltip label="Create playlist"><button className="surface-btn" type="button" onClick={() => setCreating(true)}><Plus size={14} />Create</button></Tooltip></div></div>
-    <div className="library-tools"><div className={`library-search ${searchOpen ? "open" : ""}`}><IconButton label="Search in library" onClick={() => { setSortOpen(false); setSearchOpen((open) => !open); }}><Search size={16} /></IconButton><input aria-label="Filter library" placeholder="Filter library" value={query} tabIndex={searchOpen ? 0 : -1} ref={searchInput} onBlur={(event) => { if (!query && !event.currentTarget.parentElement?.contains(event.relatedTarget as Node) && !sortRef.current?.contains(event.relatedTarget as Node)) setSearchOpen(false); }} onChange={(event) => setQuery(event.target.value)} /></div><div className="library-sort-wrap" ref={sortRef}><button className="library-sort" type="button" aria-label={searchOpen ? "Close library search" : "Sort playlists"} aria-haspopup={searchOpen ? undefined : "menu"} aria-expanded={searchOpen ? undefined : sortOpen} onClick={() => { if (searchOpen) { setSearchOpen(false); setQuery(""); } else setSortOpen((open) => !open); }}>{!searchOpen && <span>{sort}</span>}<ListFilter size={17} /></button>{sortOpen && <div className="library-sort-menu" role="menu" aria-label="Sort playlists"><span className="library-sort-heading">Sort by</span>{sortOptions.map((option) => <button key={option} type="button" role="menuitemradio" aria-checked={sort === option} onClick={() => selectSort(option)}>{option}{sort === option && <Check size={17} />}</button>)}</div>}</div></div>
+    <div className="library-tools">
+      <div className={`library-search ${searchOpen ? "open" : ""}`}>
+        <IconButton label="Search in library" onClick={() => { setSortOpen(false); setSearchOpen((open) => !open); }}><Search size={16} /></IconButton>
+        <input aria-label="Filter library" placeholder="Filter library" value={query} tabIndex={searchOpen ? 0 : -1} ref={searchInput} onBlur={(event) => { if (!query && !event.currentTarget.parentElement?.contains(event.relatedTarget as Node) && !sortRef.current?.contains(event.relatedTarget as Node)) setSearchOpen(false); }} onChange={(event) => setQuery(event.target.value)} />
+      </div>
+      <div className="library-sort-wrap" ref={sortRef}>
+        <button ref={sortTrigger} className="library-sort" type="button" aria-label={searchOpen ? "Close library search" : "Sort playlists"} aria-haspopup={searchOpen ? undefined : "menu"} aria-expanded={searchOpen ? undefined : sortOpen} aria-controls={searchOpen ? undefined : sortMenuId} onClick={() => { if (searchOpen) { setSearchOpen(false); setQuery(""); } else setSortOpen((open) => !open); }}>
+          {!searchOpen && <span>{sort}</span>}<ListFilter size={17} />
+        </button>
+        <div id={sortMenuId} className="library-sort-menu dropdown-surface player-scroll" role="menu" aria-label="Sort playlists" hidden={!sortOpen} inert={!sortOpen}>
+          {sortOptions.map((option) => <button key={option} type="button" role="menuitemradio" aria-checked={sort === option} onClick={() => selectSort(option)}>{option}{sort === option && <Check size={15} aria-hidden="true" />}</button>)}
+        </div>
+      </div>
+    </div>
     <div className="library-liked">
       <button className="library-item" type="button" aria-current={active === "liked" ? "page" : undefined} onClick={() => onOpen("liked")}>
         <LikedSongsCover className="liked-cover" />

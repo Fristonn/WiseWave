@@ -110,7 +110,7 @@ export function PlaylistMenuProvider({ children, playlists, onPlay, onQueue, onE
     {editPlaylist && <PlaylistDialog playlist={editPlaylist} onClose={() => setEditing(null)} onCreate={(name, description, cover) => { onEdit(editPlaylist.id, name, description, cover); setEditing(null); }} />}
     {deletePlaylist && <DeleteConfirmation title="Delete this playlist?" description={<>This will delete <strong>{deletePlaylist.name}</strong> from your library.</>} onCancel={() => setDeleting(null)} onConfirm={() => { onDelete(deletePlaylist); setDeleting(null); }} />}
     {menu && playlist && createPortal(<div ref={root} className="song-menu" onContextMenu={(event) => event.preventDefault()}>
-      <div className="song-menu-list" role="menu" aria-label={`Actions for ${playlist.name}`}>
+      <div className="song-menu-list dropdown-surface player-scroll" role="menu" aria-label={`Actions for ${playlist.name}`}>
         <button type="button" role="menuitem" disabled={!playlist.tracks.length} onClick={() => { onPlay(playlist); close(true); }}><Play /><span>Play</span></button>
         <button type="button" role="menuitem" disabled={!playlist.tracks.length} onClick={() => { onQueue(playlist); close(true); }}><ListPlus /><span>Add to queue</span></button>
         <div className="song-menu-divider" role="separator" />

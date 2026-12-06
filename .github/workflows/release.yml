@@ -45,7 +45,12 @@ jobs:
         run: npm ci
 
       - name: Build Windows releases
-        run: npx mygo build -platform windows/amd64,windows/arm64
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        shell: pwsh
+        run: |
+          if (-not $env:MYGO_UPDATER_PRIVATE_KEY) { throw "Missing MYGO_UPDATER_PRIVATE_KEY secret." }
+          npx mygo build -platform windows/amd64,windows/arm64
 
       - name: Upload Windows amd64 build
         uses: actions/upload-artifact@v4
@@ -101,30 +106,64 @@ jobs:
             throw "Replacement must match the build and the current Latest release."
           }
 
-          $assets = @()
+          $installers = @()
+          $manifests = @()
+          $archives = @()
           foreach ($architecture in @("amd64", "arm64")) {
             $dir = "dist/windows-$architecture"
             $installer = Get-Item -LiteralPath "$dir/wisewave-setup-$version-$architecture.exe"
+            $manifest = Get-Item -LiteralPath "$dir/update-windows-$architecture.json"
+            $archive = Get-Item -LiteralPath "$dir/wisewave-$version-windows-$architecture.tar.gz"
+            $metadata = Get-Content -LiteralPath $manifest.FullName -Raw | ConvertFrom-Json
+            $expectedUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$version/$($archive.Name)"
+            if ($metadata.url -cne $expectedUrl -or !$metadata.notes -or $metadata.deltas) {
+              throw "Invalid update manifest for $architecture."
+            }
             $stable = Join-Path $installer.DirectoryName "wisewave-setup-$architecture.exe"
             Copy-Item -LiteralPath $installer.FullName -Destination $stable -Force
-            $assets += $stable
+            $installers += $stable
+            $manifests += $manifest.FullName
+            $archives += $archive.FullName
           }
 
           $notes = Join-Path $env:RUNNER_TEMP "wisewave-release-notes.md"
-          go run ./scripts/release-notes $version $assets[0] $assets[1] $notes
+          go run ./scripts/release-notes $version $installers[0] $installers[1] $notes
           if ($LASTEXITCODE -ne 0) { throw "Could not sign the Windows release." }
 
           $existingJson = gh release view $version --json isDraft,targetCommitish 2>$null
-          if ($LASTEXITCODE -ne 0) {
-            Invoke-GitHub release create $version --draft --target $env:GITHUB_SHA --title "WiseWave $version" --notes-file $notes -- @assets
-            Confirm-ReleaseAssets $version $assets
-            Invoke-GitHub release edit $version --draft=false --latest --title "WiseWave $version" --notes-file $notes
-          } else {
+          $releaseExists = $LASTEXITCODE -eq 0
+          if ($releaseExists) {
             $existing = $existingJson | ConvertFrom-Json
             $releaseCommit = if ($existing.isDraft) { $existing.targetCommitish } else {
               Invoke-GitHub api "repos/$env:GITHUB_REPOSITORY/commits/$version" --jq ".sha"
             }
             if ($releaseCommit -ne $env:GITHUB_SHA -and !$replace) { throw "$version already belongs to another commit." }
+          }
+
+          $archiveCommit = & ./scripts/release-notes/publish-update-archives.ps1 -Version $version -Archives $archives
+          if ($archiveCommit -cnotmatch '^[a-f0-9]{40}$') { throw "Missing update archive commit." }
+          for ($index = 0; $index -lt $manifests.Count; $index++) {
+            $manifest = $manifests[$index]
+            $archive = $archives[$index]
+            $name = Split-Path -Leaf $archive
+            $url = "https://raw.githubusercontent.com/$env:GITHUB_REPOSITORY/$archiveCommit/$name"
+            $download = Join-Path $env:RUNNER_TEMP $name
+            curl.exe --fail --silent --show-error --location --retry 4 --retry-all-errors --retry-delay 2 --max-time 60 --output $download $url
+            if ($LASTEXITCODE -ne 0) { throw "Could not read published update archive $name." }
+            if ((Get-FileHash -LiteralPath $download).Hash -cne (Get-FileHash -LiteralPath $archive).Hash) {
+              throw "Published update archive checksum mismatch for $name."
+            }
+            $metadata = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json
+            $metadata.url = $url
+            [IO.File]::WriteAllText($manifest, ($metadata | ConvertTo-Json -Depth 20) + "`n")
+          }
+
+          $assets = $installers + $manifests
+          if (!$releaseExists) {
+            Invoke-GitHub release create $version --draft --target $env:GITHUB_SHA --title "WiseWave $version" --notes-file $notes -- @assets
+            Confirm-ReleaseAssets $version $assets
+            Invoke-GitHub release edit $version --draft=false --latest --title "WiseWave $version" --notes-file $notes
+          } else {
             Invoke-GitHub release upload $version --clobber -- @assets
             Confirm-ReleaseAssets $version $assets
             if ($releaseCommit -ne $env:GITHUB_SHA) {

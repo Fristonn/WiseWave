@@ -1,8 +1,11 @@
-import { startTransition, useCallback, useEffect, useRef, useState } from "react";
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Discord, MediaSession, Music, Playback, TrayControl, events, type DiscordState, type Line, type MediaSessionState, type PlaybackState, type Record as LyricsRecord, type Track } from "../../../mygo";
-import { artworkURL, hasArtworkURL } from "../../../shared/ui/Artwork";
+import { artworkURL } from "../../../shared/ui/Artwork";
 import { feedbackText } from "../../../shared/feedbackText";
 import { readEqualizer, type EqualizerSettings } from "./equalizerSettings";
+import { useRecommendations } from "../personalization/useRecommendations";
+import { PlaybackHistory } from "../personalization/playHistory";
+import { clearTaste, diversifyTracks, flushTaste, rankTaste, recommendationExcluded, setTastePrivate } from "../personalization/taste";
 
 const emptyLyrics: Line[] = [];
 const playerVolumeKey = "wisewave-player-volume";
@@ -102,7 +105,8 @@ type RadioSession = {
   pending?: Promise<void>;
 };
 
-export function useMusic() {
+export function useMusic(liked: Track[], saved: Track[]) {
+  const [listening] = useState(() => new PlaybackHistory());
   const playbackVersion = useRef(0);
   const seekVersionRef = useRef(0);
   const seekPending = useRef(false);
@@ -122,7 +126,10 @@ export function useMusic() {
   historyRef.current = history;
   const previousStackRef = useRef<Track[]>([]);
   const forwardStackRef = useRef<Track[]>([]);
-  const clearHistory = () => {
+  const clearHistory = async () => {
+    listening.discard();
+    playTimeRef.current.listenedSec = 0;
+    if (!await clearTaste()) return false;
     try {
       localStorage.setItem("wisewave-history", "[]");
       historyRef.current = [];
@@ -134,7 +141,6 @@ export function useMusic() {
     }
   };
   const [popular, setPopular] = useState<Track[]>([]);
-  const [forYou, setForYou] = useState<Track[]>([]);
   const [preserveForYou, setPreserveForYou] = useState(() => {
     try { return localStorage.getItem("wisewave-preserve-for-you") === "true"; }
     catch { return false; }
@@ -184,15 +190,6 @@ export function useMusic() {
   const [lyricsResult, setLyricsResult] = useState<{ key: string; record: LyricsRecord | null } | null>(null);
   const historyAddedRef = useRef<string | null>(null);
   const playTimeRef = useRef<{ trackId: string; listenedSec: number }>({ trackId: "", listenedSec: 0 });
-  const forYouLoadedRef = useRef(false);
-  const forYouBusyRef = useRef(false);
-  const forYouMountedRef = useRef(false);
-  const [forYouRetry, setForYouRetry] = useState(0);
-  const listensSinceForYouRef = useRef(0);
-  const lastCountedHistoryIdRef = useRef<string | null>(history[0]?.id ?? null);
-  const refreshForYouOnTrackRef = useRef(false);
-  const forYouPendingTrackRef = useRef<string | null>(null);
-
   const preserveForYouRef = useRef(preserveForYou);
   const togglePreserveForYou = () => {
     const next = !preserveForYou;
@@ -219,6 +216,9 @@ export function useMusic() {
   const togglePrivateListening = () => {
     const next = !privateListeningRef.current;
     privateListeningRef.current = next;
+    setTastePrivate(next);
+    listening.discard();
+    playTimeRef.current.listenedSec = 0;
     setPrivateListening(next);
     try { localStorage.setItem("wisewave-private-listening", String(next)); }
     catch { setError("couldn't save your private listening setting"); }
@@ -233,103 +233,18 @@ export function useMusic() {
   useEffect(() => { Music.popular().then(setPopular).catch(() => setError("couldn't load popular songs")); }, []);
 
   useEffect(() => {
-    const headId = history[0]?.id ?? null;
-    if (!history.length) {
-      lastCountedHistoryIdRef.current = null;
-      listensSinceForYouRef.current = 0;
-      refreshForYouOnTrackRef.current = false;
-      forYouPendingTrackRef.current = null;
-      forYouLoadedRef.current = false;
-      setForYou([]);
-      return;
-    }
-    if (headId && headId !== lastCountedHistoryIdRef.current) {
-      lastCountedHistoryIdRef.current = headId;
-      if (forYouLoadedRef.current) {
-        listensSinceForYouRef.current += 1;
-        if (listensSinceForYouRef.current >= 5) {
-          refreshForYouOnTrackRef.current = true;
-          forYouPendingTrackRef.current = trackRef.current?.id ?? null;
-        }
-      }
-    }
-  }, [history]);
+    setTastePrivate(privateListeningRef.current);
+    const flush = () => { listening.finish("partial"); flushTaste(); };
+    window.addEventListener("pagehide", flush);
+    return () => { window.removeEventListener("pagehide", flush); flush(); };
+  }, [listening]);
 
-  useEffect(() => { forYouMountedRef.current = true; return () => { forYouMountedRef.current = false; }; }, []);
+  const recommendations = useRecommendations({ history, liked, saved, popular, privateListening });
+  const forYou = recommendations.quickPicks;
 
-  useEffect(() => {
-    let active = true;
-    const pendingRefresh = refreshForYouOnTrackRef.current;
-    const stillOnPendingTrack = pendingRefresh && forYouPendingTrackRef.current != null && track?.id === forYouPendingTrackRef.current;
-    const shouldLoad = (!forYouLoadedRef.current || pendingRefresh) && !stillOnPendingTrack;
-    if (!shouldLoad || forYouBusyRef.current) return;
-
-    const seeds: Track[] = [];
-    const seedIds = new Set<string>();
-    const pushSeed = (item?: Track | null) => {
-      if (!item?.id || seedIds.has(item.id) || !hasArtworkURL(item.album_art_url)) return;
-      seedIds.add(item.id);
-      seeds.push(item);
-    };
-    for (const item of history) {
-      pushSeed(item);
-      if (seeds.length >= 8) break;
-    }
-    if (seeds.length < 8) pushSeed(track);
-    if (!seeds.length) {
-      setForYou([]);
-      return;
-    }
-
-    forYouBusyRef.current = true;
-    const results: PromiseSettledResult<Track[]>[] = new Array(seeds.length);
-    let nextSeed = 0;
-    const load = async () => {
-      while (active && nextSeed < seeds.length) {
-        const index = nextSeed++;
-        try { results[index] = { status: "fulfilled", value: await Music.related(seeds[index].id) }; }
-        catch (reason) { results[index] = { status: "rejected", reason }; }
-      }
-    };
-    Promise.all(Array.from({ length: Math.min(3, seeds.length) }, load)).then(() => {
-      if (!active) return;
-      const seen = new Set<string>([track?.id, ...history.map((item) => item.id)].filter(Boolean) as string[]);
-      const buckets = results.map((result) => {
-        if (result.status !== "fulfilled") return [] as Track[];
-        return result.value.filter((item) => item.id && !seen.has(item.id) && hasArtworkURL(item.album_art_url));
-      });
-      const tracks: Track[] = [];
-      const cursors = buckets.map(() => 0);
-      while (tracks.length < 96) {
-        let added = false;
-        for (let index = 0; index < buckets.length; index++) {
-          const bucket = buckets[index];
-          while (cursors[index] < bucket.length) {
-            const item = bucket[cursors[index]++];
-            if (seen.has(item.id)) continue;
-            seen.add(item.id);
-            tracks.push(item);
-            added = true;
-            break;
-          }
-          if (tracks.length >= 96) break;
-        }
-        if (!added) break;
-      }
-      setForYou(tracks);
-      forYouLoadedRef.current = true;
-      refreshForYouOnTrackRef.current = false;
-      forYouPendingTrackRef.current = null;
-      listensSinceForYouRef.current = 0;
-    }).finally(() => {
-      forYouBusyRef.current = false;
-      if (!active && forYouMountedRef.current) setForYouRetry((value) => value + 1);
-    });
-    return () => { active = false; };
-  }, [history, track?.id, forYouRetry]);
-
-  const play = useCallback((item: Track, list: Track[] = [item], options?: { fromHistory?: boolean; radio?: boolean; collection?: boolean; continueCollection?: boolean; startPosition?: number }) => {
+  const play = useCallback((item: Track, list: Track[] = [item], options?: { fromHistory?: boolean; radio?: boolean; collection?: boolean; continueCollection?: boolean; startPosition?: number; manualSkip?: boolean }) => {
     const current = trackRef.current;
+    listening.finish(options?.manualSkip ? "next" : "partial");
     if (!options?.fromHistory && !options?.continueCollection && !options?.radio && !preserveForYouRef.current) {
       radioSession.current = null;
       radioBuffer.current = [];
@@ -378,7 +293,7 @@ export function useMusic() {
         else localStorage.removeItem(collectionStateKey);
       } catch {}
     }
-  }, []);
+  }, [listening]);
 
   useEffect(() => {
     if (track && playbackSettings.resume !== false) {
@@ -581,33 +496,39 @@ export function useMusic() {
       setRadioPreview([]);
       return;
     }
-    if (track && radioNeedsRefill) void loadRadioPage(track.id).catch(() => {});
+    if (track && /^[A-Za-z0-9_-]{11}$/.test(track.id) && radioNeedsRefill) void loadRadioPage(track.id).catch(() => {});
   }, [autoplay, track?.id, radioNeedsRefill, repeatMode, loadRadioPage]);
 
-  const mixTracks = autoplay && repeatMode !== "queue" && track
-    ? radioTracks(radioPreview, [...radioSeen.current.values(), track])
-    : [];
+  const rankRadio = (items: Track[], current: Track) => {
+    const tracks = radioTracks(items, [...radioSeen.current.values(), current, ...queueRef.current, ...upNextRef.current]);
+    return privateListeningRef.current ? tracks.filter((item) => !recommendationExcluded(item)) : diversifyTracks(rankTaste(tracks, liked, [current], false, { saved }), tracks.length, 2);
+  };
+  const mixTracks = useMemo(() => {
+    if (!autoplay || repeatMode === "queue" || !track) return [];
+    const radio = rankRadio(radioPreview, track);
+    return (radio.length ? radio : rankRadio(forYou, track)).slice(0, 30);
+  }, [autoplay, repeatMode, track, radioPreview, forYou, queue, upNext, liked, saved, privateListening]);
   const nextRadioID = mixTracks[0]?.id;
 
-  const playRadioTrack = (item: Track, recommendations: Track[]) => {
+  const playRadioTrack = (item: Track, recommendations: Track[], manualSkip = false) => {
     const remaining = recommendations.filter((candidate) => candidate.id !== item.id);
     radioBuffer.current = remaining;
     setRadioPreview(remaining);
-    play(item, [item], { radio: true });
+    play(item, [item], { radio: true, manualSkip });
   };
 
   const playMixTrack = (item: Track) => {
     if (mixTracks.some((candidate) => candidate.id === item.id)) playRadioTrack(item, mixTracks);
   };
 
-  const playQueued = (index: number) => {
+  const playQueued = (index: number, manualSkip = false) => {
     const items = queueRef.current;
     if (!items[index]) return;
     queueRef.current = items.filter((_, itemIndex) => itemIndex !== index);
     setQueue(queueRef.current);
-    play(items[index], [items[index], ...upNextRef.current.filter((item) => item.id !== items[index].id)], { radio: radioSequence.current, collection: collectionSequence.current, continueCollection: true });
+    play(items[index], [items[index], ...upNextRef.current.filter((item) => item.id !== items[index].id)], { radio: radioSequence.current, collection: collectionSequence.current, continueCollection: true, manualSkip });
   };
-  const next = async () => {
+  const advance = async (manualSkip: boolean) => {
     if (trackLoading || playbackControlPending.current) return;
     const version = playbackVersion.current;
     const mode = repeatModeRef.current;
@@ -618,7 +539,7 @@ export function useMusic() {
       forwardStackRef.current = items.slice(0, -1);
       const current = trackRef.current;
       if (current) previousStackRef.current = [...previousStackRef.current, current].slice(-50);
-      play(nextTrack, [nextTrack], { fromHistory: true });
+      play(nextTrack, [nextTrack], { fromHistory: true, manualSkip });
       return;
     }
     if (queueRef.current.length) {
@@ -626,60 +547,65 @@ export function useMusic() {
         const items = queueRef.current;
         queueRef.current = [...items.slice(1), track];
         setQueue(queueRef.current);
-        play(items[0], [items[0], ...upNextRef.current], { collection: collectionSequence.current, radio: radioSequence.current, continueCollection: true });
+        play(items[0], [items[0], ...upNextRef.current], { collection: collectionSequence.current, radio: radioSequence.current, continueCollection: true, manualSkip });
         return;
       }
-      playQueued(0);
+      playQueued(0, manualSkip);
       return;
     }
     if (collectionSequence.current && upNextRef.current.length) {
-      play(upNextRef.current[0], upNextRef.current, { collection: true, continueCollection: true });
+      play(upNextRef.current[0], upNextRef.current, { collection: true, continueCollection: true, manualSkip });
       return;
     }
     if (collectionSequence.current && mode === "queue" && track) {
       const list = collectionTracks.current.length ? collectionTracks.current : [track];
-      play(list[0], list, { collection: true, continueCollection: true });
+      play(list[0], list, { collection: true, continueCollection: true, manualSkip });
       return;
     }
     if (upNextRef.current.length && (!radioSequence.current || autoplay)) {
-      play(upNextRef.current[0], upNextRef.current, { radio: radioSequence.current, continueCollection: true });
+      play(upNextRef.current[0], upNextRef.current, { radio: radioSequence.current, continueCollection: true, manualSkip });
       return;
     }
     if (mode === "queue" && track && (!radioSequence.current || autoplay)) {
       const list = playbackListRef.current.length ? playbackListRef.current : [track];
-      play(list[0], list, { radio: radioSequence.current, continueCollection: true });
+      play(list[0], list, { radio: radioSequence.current, continueCollection: true, manualSkip });
       return;
     }
     if (!autoplay || !track || mode === "queue") return;
     const playRadio = (candidates: Track[]) => {
-      const recommendations = radioTracks(candidates, [...radioSeen.current.values(), track]);
+      const recommendations = rankRadio(candidates, track);
       const first = recommendations[0];
       if (!first) return false;
-      playRadioTrack(first, recommendations);
+      playRadioTrack(first, recommendations, manualSkip);
       return true;
     };
     if (playRadio(radioBuffer.current)) return;
+    if (!/^[A-Za-z0-9_-]{11}$/.test(track.id)) {
+      if (!playRadio(forYou)) setError("couldn't load more songs");
+      return;
+    }
     if (nextPending.current === playbackVersion.current) return;
     nextPending.current = version;
     try {
       for (let page = 0; page < 3; page++) {
         await loadRadioPage(track.id);
         if (version !== playbackVersion.current || controlVersion !== playbackControlVersion.current || playbackControlPending.current || !autoplayRef.current) return;
-        if (queueRef.current.length) { playQueued(0); return; }
+        if (queueRef.current.length) { playQueued(0, manualSkip); return; }
         if (repeatModeRef.current === "queue") {
           const collection = collectionSequence.current;
           const list = (collection ? collectionTracks.current : playbackListRef.current);
-          if (list.length && !radioSequence.current) play(list[0], list, { collection, continueCollection: true });
+          if (list.length && !radioSequence.current) play(list[0], list, { collection, continueCollection: true, manualSkip });
           return;
         }
         if (playRadio(radioBuffer.current)) return;
         if (radioSession.current?.exhausted) break;
       }
-      setError("couldn't load more songs");
+      if (!playRadio(forYou)) setError("couldn't load more songs");
     } catch {
-      if (version === playbackVersion.current) setError("couldn't load the next song");
+      if (version === playbackVersion.current && !playRadio(forYou)) setError("couldn't load the next song");
     } finally { if (nextPending.current === version) nextPending.current = null; }
   };
+  const next = () => advance(true);
   const shuffle = () => {
     if (queueRef.current.length > 1) {
       const result = [...queueRef.current];
@@ -745,6 +671,7 @@ export function useMusic() {
     const version = ++seekVersionRef.current;
     const trackVersion = playbackVersion.current;
     seekPending.current = true;
+    listening.interrupt();
     setSeekVersion(version);
     setPosition(seconds);
     if (pendingRestore.current) {
@@ -782,6 +709,7 @@ export function useMusic() {
   const resetAudioEngine = async () => {
     if (!track) return;
     const currentTrack = track;
+    listening.interrupt();
     const currentPos = position;
     try {
       await Playback.reset();
@@ -802,6 +730,7 @@ export function useMusic() {
   };
 
   const stopPlayback = () => {
+    listening.finish("partial");
     playbackControlVersion.current++;
     setSeekVersion(++seekVersionRef.current);
     seekPending.current = false;
@@ -856,8 +785,8 @@ export function useMusic() {
         if (playTimeRef.current.trackId !== track.id) {
           playTimeRef.current = { trackId: track.id, listenedSec: 0 };
         }
-        if (countListening && playing && state.playing) {
-          playTimeRef.current.listenedSec += 0.25;
+        if (!privateListeningRef.current && playbackSettings.hist !== false) {
+          playTimeRef.current.listenedSec += listening.sample(track, state);
         }
 
         const totalDuration = state.duration > 0 ? state.duration : (track.duration_seconds || parseDuration(track.duration) || 0);
@@ -872,6 +801,7 @@ export function useMusic() {
         if (playing && !state.playing && (state.error || state.ended) && handledEndVersion !== version) {
           handledEndVersion = version;
           setPlaying(false);
+          listening.finish(state.error ? "partial" : "end");
           if (state.error) setError(feedbackText(state.error));
           else {
             if (repeat) {
@@ -881,7 +811,7 @@ export function useMusic() {
                 await Playback.resume();
                 if (playbackVersion.current === playVersion && controlVersion === playbackControlVersion.current) setPlaying(true);
               }).catch(() => { if (playbackVersion.current === playVersion) setError("couldn't repeat this song"); });
-            } else void next();
+            } else void advance(false);
           }
         }
       }).catch(() => { if (active) setError("couldn't check playback"); }).finally(() => {
@@ -896,7 +826,7 @@ export function useMusic() {
     const timer = window.setInterval(() => sample(true), 250);
     sample(false);
     return () => { active = false; window.clearInterval(timer); unsubscribe(); };
-  }, [track, playing, trackLoading, repeat, repeatMode, queue, upNext, autoplay, forYou, popular, playbackSettings.hist, privateListening]);
+  }, [track, playing, trackLoading, repeat, repeatMode, queue, upNext, autoplay, forYou, liked, saved, listening, playbackSettings.hist, privateListening]);
   useEffect(() => {
     void TrayControl.update({ hasTrack: Boolean(track), playing, hasNext: Boolean(track && (queue.length || upNext.length || forwardStackRef.current.length || repeatMode === "queue" || autoplay)), muted }).catch(() => setError("tray controls aren't working right now"));
   }, [track, playing, queue.length, upNext.length, repeatMode, autoplay, muted]);
@@ -1061,6 +991,7 @@ export function useMusic() {
     else if (action === "next") actionsRef.current.next();
     else if (action === "previous") actionsRef.current.previous();
     else if (action === "seek") {
+      listening.interrupt();
       const trackVersion = playbackVersion.current;
       const seekVersion = seekVersionRef.current;
       const controlVersion = playbackControlVersion.current;
@@ -1073,5 +1004,5 @@ export function useMusic() {
       }).catch(() => {});
     }
   }), []);
-  return { seek, seekVersion, changeVolume, track, trackLoading, buffering, history, clearHistory, popular, forYou, preserveForYou, togglePreserveForYou, queue, upNext, mixTracks, playMixTrack, playing, position, duration, volume, muted, repeat, repeatMode, cycleRepeat, autoplay, error, lyrics, plainLyrics, lyricsCredit, lyricsLoading, lyricsPlaying, playbackState, discordEnabled, toggleDiscord, privateListening, togglePrivateListening, resetAudioEngine, stopPlayback, play, playQueued, previous, next, shuffle, toggle, toggleMute, setQueue, setError, setPlaying, setPosition, setDuration, setVolume, setRepeat, setAutoplay };
+  return { seek, seekVersion, changeVolume, track, trackLoading, buffering, history, clearHistory, popular, forYou, recommendations, preserveForYou, togglePreserveForYou, queue, upNext, mixTracks, playMixTrack, playing, position, duration, volume, muted, repeat, repeatMode, cycleRepeat, autoplay, error, lyrics, plainLyrics, lyricsCredit, lyricsLoading, lyricsPlaying, playbackState, discordEnabled, toggleDiscord, privateListening, togglePrivateListening, resetAudioEngine, stopPlayback, play, playQueued, previous, next, shuffle, toggle, toggleMute, setQueue, setError, setPlaying, setPosition, setDuration, setVolume, setRepeat, setAutoplay };
 }

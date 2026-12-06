@@ -120,6 +120,14 @@ export interface DownloadResult {
   has_ttml_syllable: boolean;
 }
 
+export interface EarlierListening {
+  track: Track;
+  seconds: number;
+  completed: number;
+  lastPlayed: number;
+  days: number[][];
+}
+
 export interface IslandCommand {
   action: string;
   value: number;
@@ -524,6 +532,12 @@ export const Music = {
   radioQueue(id: string, playlistID: string, continuation: string): Promise<BrowseResult | null> {
     return call("Music.RadioQueue", id, playlistID, continuation);
   },
+  readEarlierListening(since: number): Promise<EarlierListening[]> {
+    return call("Music.ReadEarlierListening", since);
+  },
+  readTaste(): Promise<string> {
+    return call("Music.ReadTaste");
+  },
   related(id: string): Promise<Track[]> {
     return call("Music.Related", id);
   },
@@ -550,6 +564,9 @@ export const Music = {
   },
   suggestions(query: string): Promise<string[]> {
     return call("Music.Suggestions", query);
+  },
+  writeTaste(profile: string): Promise<void> {
+    return call("Music.WriteTaste", profile);
   },
 } as const;
 

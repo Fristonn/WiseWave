@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Download, Check, ChevronRight, Disc3, Heart, Link2, ListPlus, Plus, Radio, Search, Trash2 } from "lucide-react";
+import { Ban, Download, Check, ChevronRight, Disc3, Heart, Link2, ListPlus, Plus, Radio, Search, Trash2 } from "lucide-react";
 import { SongInfoIcon } from "../../../shared/ui/icons";
 import { useSnackbar } from "../../../shared/ui/Snackbar";
 import { Clipboard as NativeClipboard, Music, type Track } from "../../../mygo";
@@ -9,6 +9,7 @@ import { PlaylistDialog } from "../library/PlaylistDialog";
 import { DeleteConfirmation } from "../library/PlaylistMenu";
 import { artistNames } from "./ArtistLinks";
 import type { DownloadState } from "../downloads/useDownloads";
+import { recommendationExcluded, setRecommendationExcluded } from "../personalization/taste";
 
 type Location = { kind: "downloads" } | { kind: "liked" } | { kind: "playlist"; id: string } | { kind: "queue"; index: number };
 type MenuState = { track: Track; x: number; y: number; location?: Location };
@@ -121,6 +122,7 @@ export function SongMenuProvider({ children, liked, playlists, onLike, onAdd, on
 
   const track = menu?.track;
   const saved = Boolean(track && liked.some((item) => item.id === track.id));
+  const excluded = Boolean(track && recommendationExcluded(track));
   const download = track ? downloadState(track.id) : undefined;
   const firstArtist = track ? artistNames(track.artist)[0] : undefined;
   const playlistId = menu?.location?.kind === "playlist" ? menu.location.id : undefined;
@@ -134,12 +136,15 @@ export function SongMenuProvider({ children, liked, playlists, onLike, onAdd, on
     {createFor && <PlaylistDialog onClose={() => setCreateFor(null)} onCreate={(name, description, cover) => { onCreateAndAdd(name, description, createFor, cover); setCreateFor(null); }} />}
     {menu && track && createPortal(
       <div ref={root} className="song-menu" style={{ left: position.x, top: position.y }} onContextMenu={(event) => event.preventDefault()}>
-        <div className="song-menu-list" role="menu" aria-label={`Options for ${track.title}`}>
+        <div className="song-menu-list dropdown-surface player-scroll" role="menu" aria-label={`Options for ${track.title}`}>
           <button type="button" role="menuitem" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onQueue(track))}><ListPlus /><span>Add to queue</span></button>
           <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={submenu} onPointerEnter={() => setSubmenu(true)} onClick={() => setSubmenu(true)}><svg viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><path d="M14.25 11.25A.75.75 0 0115 12v1.5h1.5a.75.75 0 010 1.5H15v1.5a.75.75 0 01-1.5 0V15H12a.75.75 0 010-1.5h1.5V12a.75.75 0 01.75-.75Zm-4.5 3H3a.75.75 0 010-1.5h6.75v1.5Zm5.25-6a.75.75 0 010 1.5H3a.75.75 0 010-1.5h12Zm0-4.5a.75.75 0 010 1.5H3a.75.75 0 010-1.5h12Z" /></svg><span>Add to playlist</span><ChevronRight /></button>
           <button type="button" role="menuitem" className={saved ? "song-menu-danger" : undefined} onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onLike(track))}><Heart className={saved ? "song-menu-liked" : undefined} fill={saved ? "currentColor" : "none"} /><span>{saved ? "Remove from Liked Songs" : "Save to Liked Songs"}</span></button>
           <div className="song-menu-divider" role="separator" />
           <button type="button" role="menuitem" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onRadio(track))}><Radio /><span>Play Mix</span></button>
+          <button type="button" role="menuitem" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => {
+            void setRecommendationExcluded(track, !excluded).catch(() => onError("couldn't update recommendations"));
+          })}><Ban /><span>{excluded ? "Allow in recommendations" : "Never recommend again"}</span></button>
           {firstArtist && <button type="button" role="menuitem" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onArtist({ ...track, artist: firstArtist }))}><svg viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><path d="M9 1.5A3.75 3.75 0 109 9a3.75 3.75 0 000-7.5ZM9 3a2.25 2.25 0 110 4.5A2.25 2.25 0 019 3Zm5.25 6.665v3.216a2.244 2.244 0 00-3 2.119 2.25 2.25 0 004.5 0v-3.226l1.96 1.177a.192.192 0 00.29-.164V11.48a.38.38 0 00-.18-.32l-3-1.815a.375.375 0 00-.57.32ZM9 9.75a6 6 0 00-6 6 .75.75 0 101.5 0 4.5 4.5 0 016.84-3.842l1.084-1.083A6 6 0 009 9.75Zm4.5 4.5a.75.75 0 110 1.5.75.75 0 010-1.5Z" /></svg><span>Go to artist</span></button>}
           {track.album_id && <button type="button" role="menuitem" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onAlbum(track.album_id, track))}><Disc3 /><span>Go to album</span></button>}
           <div className="song-menu-divider" role="separator" />
@@ -152,7 +157,7 @@ export function SongMenuProvider({ children, liked, playlists, onLike, onAdd, on
           {queueIndex !== undefined && onRemoveQueue && <button type="button" role="menuitem" className="song-menu-danger" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onRemoveQueue(queueIndex, track))}><Trash2 /><span>Remove from queue</span></button>}
           {download === "saved" && <button type="button" role="menuitem" className="song-menu-danger" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => setDeleteFor(track))}><Trash2 /><span>Delete download</span></button>}
         </div>
-        {submenu && <div className={`song-menu-submenu ${position.flip ? "flip" : ""}`} role="menu" aria-label="Add to playlist">
+        {submenu && <div className={`song-menu-submenu dropdown-surface${position.flip ? " flip" : ""}`} role="menu" aria-label="Add to playlist">
           <button type="button" role="menuitem" onClick={() => { setCreateFor(track); close(); }}><Plus /><span>New playlist</span></button>
           <label className="song-menu-search"><Search /><input aria-label="Find a playlist" placeholder="Find a playlist" value={filter} onChange={(event) => setFilter(event.target.value)} /></label>
           <div className="song-menu-playlists">

@@ -1,10 +1,11 @@
 import { CatalogCollection } from "./CatalogCollection";
-import { cachedMix, clearRelatedTracks, loadMix } from "../shared/relatedTracks";
+import { cachedMix, loadMix, loadRelatedTracks } from "../shared/relatedTracks";
+import { recommendationExcluded } from "../personalization/taste";
 import { ExplicitBadge } from "../shared/ExplicitBadge";
 import { Classic } from "../../../shared/ui/Classic";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Clock3, Compass, History, ListPlus, MoreVertical, Play, Radio, Search, Shuffle } from "lucide-react";
-import { Music, type Track } from "../../../mygo";
+import { Playback, type Track } from "../../../mygo";
 import { SearchResults } from "../search/SearchResults";
 import { Artwork, artworkURL, hasArtworkURL, preloadArtworkSource } from "../../../shared/ui/Artwork";
 import { PlayingSpectrum } from "../../../shared/ui/PlayingSpectrum";
@@ -211,8 +212,11 @@ function QuickPicks({
   const rowRef = useRef<HTMLDivElement>(null);
   const [available, setAvailable] = useState({ left: false, right: false });
   const [failedIds, setFailedIds] = useState<Set<string>>(() => new Set());
-  const validTracks = tracks.filter((track) => track?.id && hasArtworkURL(track.album_art_url) && !failedIds.has(track.id));
-  const columns = chunkTracks(validTracks, 3);
+  const tracksPerColumn = 3;
+  const tracksWithArtwork = tracks.filter((track) => track?.id && hasArtworkURL(track.album_art_url) && !failedIds.has(track.id));
+  const completeCount = tracksWithArtwork.length - tracksWithArtwork.length % tracksPerColumn;
+  const visibleTracks = completeCount ? tracksWithArtwork.slice(0, completeCount) : tracksWithArtwork;
+  const columns = chunkTracks(visibleTracks, tracksPerColumn);
 
   useEffect(() => {
     const row = rowRef.current;
@@ -223,7 +227,7 @@ function QuickPicks({
     row.addEventListener("scroll", update, { passive: true });
     update();
     return () => { observer.disconnect(); row.removeEventListener("scroll", update); };
-  }, [validTracks.length]);
+  }, [visibleTracks.length]);
 
   const scroll = (direction: number) => rowRef.current?.scrollBy({ left: direction * rowRef.current.clientWidth * 0.8, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 
@@ -235,7 +239,7 @@ function QuickPicks({
           <span>More of what you love</span>
         </div>
         <div className="quick-picks-controls">
-          <button className="quick-picks-play" type="button" disabled={!validTracks.length} onClick={() => { if (validTracks[0]) onPlay(validTracks[0], validTracks); }}>
+          <button className="quick-picks-play" type="button" disabled={!visibleTracks.length} onClick={() => { if (visibleTracks[0]) onPlay(visibleTracks[0], visibleTracks); }}>
             <Play size={16} fill="currentColor" />
             Play all
           </button>
@@ -245,7 +249,7 @@ function QuickPicks({
           </div>
         </div>
       </div>
-      {validTracks.length ? (
+      {visibleTracks.length ? (
         <div className={`quick-picks-row${available.left ? " fade-left" : ""}${available.right ? " fade-right" : ""}`} ref={rowRef}>
           {columns.map((group, columnIndex) => (
             <div className="quick-picks-column" key={`for-you-${columnIndex}-${group[0]?.id || columnIndex}`}>
@@ -256,11 +260,11 @@ function QuickPicks({
                   role="button"
                   tabIndex={0}
                   aria-label={`Play ${track.title}`}
-                  onClick={() => onPlay(track, validTracks)}
+                  onClick={() => onPlay(track, visibleTracks)}
                   onKeyDown={(event) => {
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
-                      onPlay(track, validTracks);
+                      onPlay(track, visibleTracks);
                     }
                   }}
                   onContextMenu={(event) => openSongMenu(event, track)}
@@ -278,7 +282,7 @@ function QuickPicks({
                       type="button"
                       onClick={(event) => {
                         event.stopPropagation();
-                        onPlay(track, validTracks);
+                        onPlay(track, visibleTracks);
                       }}
                       onContextMenu={(event) => {
                         event.stopPropagation();
@@ -344,90 +348,84 @@ function FeedSection({ title, description, count, children, empty, onNearEnd, no
   return <section className="feed"><div className="feed-heading"><div className="feed-heading-copy"><h2>{title}</h2><span>{description}</span></div>{(actions || !noNav) && <div className="feed-heading-actions">{actions}{!noNav && <div className="row-navigation"><button type="button" aria-label={`Scroll ${title} left`} disabled={!available.left} onClick={() => scroll(-1)}><ChevronLeft size={20} /></button><button type="button" aria-label={`Scroll ${title} right`} disabled={!available.right} onClick={() => scroll(1)}><ChevronRight size={20} /></button></div>}</div>}</div>{count ? children(rowRef) : empty}</section>;
 }
 
-const DISCOVER_REFRESH_INTERVAL_MS = 30 * 60 * 1000;
-const DISCOVER_STORAGE_KEY = "wisewave-discover-cache";
-
-let discoverMemoryCache: {
-  tracks: Track[];
-  seen: Set<string>;
-  timestamp: number;
-  seedIndex: number;
-} | null = null;
-
-function getDiscoverCache(): { tracks: Track[]; seen: Set<string>; timestamp: number; seedIndex: number } {
-  if (discoverMemoryCache) {
-    return discoverMemoryCache;
-  }
-  try {
-    const raw = localStorage.getItem(DISCOVER_STORAGE_KEY);
-    if (raw) {
-      const data = JSON.parse(raw);
-      if (Array.isArray(data.tracks) && data.tracks.length > 0) {
-        const validTracks = data.tracks.filter((t: Track) => t && t.id && hasArtworkURL(t.album_art_url));
-        const seen = new Set<string>(validTracks.map((t: Track) => t.id).filter(Boolean));
-        discoverMemoryCache = {
-          tracks: validTracks,
-          seen,
-          timestamp: typeof data.timestamp === "number" ? data.timestamp : Date.now(),
-          seedIndex: typeof data.seedIndex === "number" ? data.seedIndex : 0,
-        };
-        return discoverMemoryCache;
-      }
-    }
-  } catch {}
-
-  discoverMemoryCache = {
-    tracks: [],
-    seen: new Set<string>(),
-    timestamp: 0,
-    seedIndex: 0,
-  };
-  return discoverMemoryCache;
+async function preloadMixTracks(id: string) {
+  const tracks = await loadRelatedTracks(id);
+  for (const track of tracks.slice(0, 4)) preloadArtworkSource(track.album_art_url, 48);
 }
 
-function saveDiscoverCache(tracks: Track[], seedIndex: number, timestamp: number) {
-  const seen = new Set<string>(tracks.map((t) => t.id).filter(Boolean));
-  discoverMemoryCache = {
-    tracks,
-    seen,
-    timestamp,
-    seedIndex,
-  };
-  try {
-    localStorage.setItem(
-      DISCOVER_STORAGE_KEY,
-      JSON.stringify({
-        tracks: tracks.slice(0, 100),
-        timestamp,
-        seedIndex,
-      })
-    );
-  } catch {}
-}
-
-function FeedContent({ history, popular, forYou, searchQuery, searchParams, onSearchCategory, onPlay, mix, onMix, onBack, onArtist, onAlbum, onPlaylist, onQueue, current, queue, liked, playlists, onLike, onAdd, playing = false }: { liked: Track[]; playlists: Playlist[]; onLike: (track: Track) => void; onAdd: (id: string, track: Track) => void; onArtist: (track: { artist: string; artist_id?: string }) => void; onAlbum?: (albumId: string) => void; onPlaylist?: (playlistId: string) => void; onQueue: (track: Track) => void; current: Track | null; queue: Track[]; mix: Track | null; onMix: (track: Track | null) => void; onBack: () => void; history: Track[]; popular: Track[]; forYou: Track[]; searchQuery: string; searchParams: string; onSearchCategory: (params: string) => void; onPlay: (track: Track, queue: Track[], options?: { collection?: boolean }) => void; playing?: boolean }) {
-  const openSongMenu = useSongMenu();
-  const [mixSeedTracks, setMixSeedTracks] = useState<Track[]>(() => history.slice(0, 16));
-  const heroTracks = useMemo(() => Array.from(
-    new Map([...forYou, ...popular, ...history].filter((track) => track?.id && hasArtworkURL(track.album_art_url)).map((track) => [track.id, track])).values(),
-  ).slice(0, 24), [forYou, popular, history]);
+function DailyMix({ track, liked, fallback, privateListening, onBack, onPlay, onArtist, current, playing }: {
+  track: Track; liked: Track[]; fallback: Track[]; privateListening: boolean;
+  onBack: () => void; onPlay: (track: Track, tracks: Track[], options?: { collection?: boolean }) => void;
+  onArtist: (track: { artist: string; artist_id?: string }) => void; current: Track | null; playing: boolean;
+}) {
+  const [input] = useState(() => ({ track, liked: privateListening ? [] : liked, fallback, privateListening }));
+  const [tracks, setTracks] = useState(() => cachedMix(input.track, input.liked, input.fallback, input.privateListening));
+  const [retry, setRetry] = useState(0);
+  const [error, setError] = useState("");
+  const preloadedAudio = useRef(false);
+  const ready = Boolean(tracks);
   useEffect(() => {
-    setMixSeedTracks(history.slice(0, 16));
-  }, [forYou]);
+    if (ready || error) return;
+    let active = true;
+    void loadMix(input.track, input.liked, input.fallback, input.privateListening, retry > 0).then((loaded) => {
+      if (active) setTracks(loaded);
+    }).catch(() => { if (active) setError("couldn't load this mix"); });
+    return () => { active = false; };
+  }, [input, ready, error, retry]);
+
+  const first = tracks?.[0];
+  useEffect(() => {
+    if (!first || current || playing || privateListening || preloadedAudio.current) return;
+    const timer = window.setTimeout(() => {
+      preloadedAudio.current = true;
+      void Playback.prefetchTrack(first).catch(() => {});
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [current, first, playing, privateListening]);
+
+  const id = `mix:${track.id}`;
+  return <CatalogCollection kind="playlist" searchContext="mix" id={id} category="Made for you" localData={{ id, title: "Daily Mix", author: "", description: `${track.artist} and more music to get lost in`, artwork_url: track.album_art_url, tracks: tracks ?? [] }} loading={!ready && !error} loadError={error} onRetry={() => { setError(""); setRetry((value) => value + 1); }} onBack={onBack} onPlay={(item, queue) => onPlay(item, queue, { collection: true })} onArtist={onArtist} current={current} playing={playing} />;
+}
+
+function FeedContent({ history, popular, forYou, recommendations, privateListening, searchQuery, searchParams, onSearchCategory, onPlay, mix, onMix, onBack, onArtist, onAlbum, onPlaylist, onQueue, current, queue, liked, playlists, onLike, onAdd, playing = false }: { liked: Track[]; playlists: Playlist[]; onLike: (track: Track) => void; onAdd: (id: string, track: Track) => void; onArtist: (track: { artist: string; artist_id?: string }) => void; onAlbum?: (albumId: string) => void; onPlaylist?: (playlistId: string) => void; onQueue: (track: Track) => void; current: Track | null; queue: Track[]; mix: Track | null; onMix: (track: Track | null) => void; onBack: () => void; history: Track[]; popular: Track[]; forYou: Track[]; recommendations: { discover: Track[]; mixSeeds: Track[]; rediscovered: Track[]; loading: boolean }; privateListening: boolean; searchQuery: string; searchParams: string; onSearchCategory: (params: string) => void; onPlay: (track: Track, queue: Track[], options?: { collection?: boolean }) => void; playing?: boolean }) {
+  const openSongMenu = useSongMenu();
+  const heroTracks = useMemo(() => [...forYou, ...popular.filter((track) => !recommendationExcluded(track))].filter((track, index, items) =>
+    hasArtworkURL(track.album_art_url) && items.findIndex((item) => item.id === track.id) === index).slice(0, 24), [forYou, popular]);
   const mixes = useMemo(() => {
-    const seeds = Array.from(new Map([...mixSeedTracks, ...forYou, ...popular].filter((track) => track.id && hasArtworkURL(track.album_art_url)).map((track) => [track.id, track])).values());
-    const artists = new Set<string>();
-    const unique = seeds.filter((track) => {
-      const artist = track.artist.toLowerCase().trim();
-      if (artists.has(artist)) return false;
-      artists.add(artist);
+    const seen = new Set<string>();
+    return recommendations.mixSeeds.filter((track) => {
+      const artist = track.artist.trim().toLowerCase();
+      if (!hasArtworkURL(track.album_art_url) || seen.has(artist)) return false;
+      seen.add(artist);
       return true;
-    });
-    const ids = new Set(unique.map((track) => track.id));
-    return (unique.length >= 16 ? unique : [...unique, ...seeds.filter((track) => !ids.has(track.id))]).slice(0, 16);
-  }, [mixSeedTracks, forYou, popular]);
+    }).slice(0, 16);
+  }, [recommendations.mixSeeds]);
   const [failedMixIds, setFailedMixIds] = useState<Set<string>>(() => new Set());
   const mixArtworkUrls = mixes.map((track) => artworkURL(track.album_art_url, 256)).filter(Boolean).join("\n");
+  const mixPreloads = privateListening || searchQuery || mix ? "" : mixes.filter((track) => !failedMixIds.has(track.id) && /^[A-Za-z0-9_-]{11}$/.test(track.id)).slice(0, 3).map((track) => track.id).join(",");
+  const mixIntent = useRef(0);
+
+  useEffect(() => {
+    if (!mixPreloads) return;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        for (const id of mixPreloads.split(",")) {
+          if (!active) break;
+          await preloadMixTracks(id).catch(() => {});
+        }
+      })();
+    }, 1000);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [mixPreloads]);
+
+  useEffect(() => () => window.clearTimeout(mixIntent.current), [privateListening, searchQuery, mix]);
+
+  const preloadOnIntent = (track: Track) => {
+    window.clearTimeout(mixIntent.current);
+    if (privateListening) return;
+    mixIntent.current = window.setTimeout(() => { void preloadMixTracks(track.id).catch(() => {}); }, 150);
+  };
 
   useEffect(() => {
     let active = true;
@@ -456,242 +454,14 @@ function FeedContent({ history, popular, forYou, searchQuery, searchParams, onSe
   }, [mixes]);
 
 
-  const cachedDiscover = getDiscoverCache();
-  const isDiscoverExpired = Date.now() - cachedDiscover.timestamp >= DISCOVER_REFRESH_INTERVAL_MS;
-  const initialDiscoverTracks = !isDiscoverExpired && cachedDiscover.tracks.length > 0 ? cachedDiscover.tracks : [];
+  const [missingArt, setMissingArt] = useState<Set<string>>(() => new Set());
+  const discoverTracks = useMemo(() => recommendations.discover.filter((track) =>
+    !missingArt.has(track.id) && hasArtworkURL(track.album_art_url)), [recommendations.discover, missingArt]);
+  const discoverLoading = recommendations.loading;
+  const removeDiscoverTrack = useCallback((id: string) => setMissingArt((previous) => new Set([...previous, id])), []);
 
-  const [discoverTracks, setDiscoverTracks] = useState<Track[]>(initialDiscoverTracks);
-  const [discoverLoading, setDiscoverLoading] = useState(false);
-  const discoverLoadingRef = useRef(false);
-  const discoverSeenRef = useRef<Set<string>>(new Set(initialDiscoverTracks.length > 0 ? cachedDiscover.seen : []));
-  const discoverSeedIndexRef = useRef(initialDiscoverTracks.length > 0 ? cachedDiscover.seedIndex : 0);
-
-  const historyRef = useRef(history);
-  historyRef.current = history;
-  const likedRef = useRef(liked);
-  likedRef.current = liked;
-  const forYouRef = useRef(forYou);
-  forYouRef.current = forYou;
-  const popularRef = useRef(popular);
-  popularRef.current = popular;
-  const discoverTracksRef = useRef(discoverTracks);
-  discoverTracksRef.current = discoverTracks;
-
-  const hasValidArt = (t: Track) => Boolean(t && t.id && hasArtworkURL(t.album_art_url));
-
-  const removeDiscoverTrack = useCallback((trackId: string) => {
-    setDiscoverTracks((prev) => {
-      const next = prev.filter((t) => t.id !== trackId);
-      const cache = getDiscoverCache();
-      saveDiscoverCache(next, discoverSeedIndexRef.current, cache.timestamp || Date.now());
-      return next;
-    });
-  }, []);
-
-  const loadMoreDiscover = useCallback(async () => {
-    if (discoverLoadingRef.current) return;
-    discoverLoadingRef.current = true;
-    setDiscoverLoading(true);
-    try {
-      const allSeeds = [
-        ...discoverTracksRef.current.slice(-16),
-        ...historyRef.current,
-        ...likedRef.current,
-        ...forYouRef.current,
-        ...popularRef.current,
-      ].filter((t) => t && t.id && !t.id.startsWith("local:"));
-
-      let newTracks: Track[] = [];
-
-      if (allSeeds.length > 0) {
-        const seedIndex = discoverSeedIndexRef.current % allSeeds.length;
-        discoverSeedIndexRef.current += 1;
-        const seed = allSeeds[seedIndex];
-        try {
-          const related = await Music.related(seed.id);
-          newTracks = related.filter((t) => t.id && !discoverSeenRef.current.has(t.id) && hasValidArt(t));
-        } catch {}
-      }
-
-      if (newTracks.length < 6 && allSeeds.length > 1) {
-        const nextSeedIndex = discoverSeedIndexRef.current % allSeeds.length;
-        discoverSeedIndexRef.current += 1;
-        const nextSeed = allSeeds[nextSeedIndex];
-        try {
-          const moreRelated = await Music.related(nextSeed.id);
-          const unseen = moreRelated.filter((t) => t.id && !discoverSeenRef.current.has(t.id) && hasValidArt(t));
-          newTracks = [...newTracks, ...unseen];
-        } catch {}
-      }
-
-      if (newTracks.length < 6) {
-        const unseenPopular = popularRef.current.filter((t) => t.id && !discoverSeenRef.current.has(t.id) && hasValidArt(t));
-        if (unseenPopular.length > 0) {
-          newTracks = [...newTracks, ...unseenPopular];
-        }
-      }
-
-      if (newTracks.length < 6) {
-        try {
-          const fallbackQueries = ["popular hits", "trending songs", "new music pop", "chill vibes", "indie favorites"];
-          const query = fallbackQueries[discoverSeedIndexRef.current % fallbackQueries.length];
-          discoverSeedIndexRef.current += 1;
-          const searchTracks = await Music.search(query);
-          const unseenSearch = searchTracks.filter((t) => t.id && !discoverSeenRef.current.has(t.id) && hasValidArt(t));
-          newTracks = [...newTracks, ...unseenSearch];
-        } catch {}
-      }
-
-      if (newTracks.length > 0) {
-        for (const t of newTracks) {
-          discoverSeenRef.current.add(t.id);
-        }
-        const updated = [...discoverTracksRef.current, ...newTracks];
-        setDiscoverTracks(updated);
-        const currentCache = getDiscoverCache();
-        saveDiscoverCache(updated, discoverSeedIndexRef.current, currentCache.timestamp || Date.now());
-      }
-    } finally {
-      discoverLoadingRef.current = false;
-      setDiscoverLoading(false);
-    }
-  }, []);
-
-  const refreshDiscover = useCallback(async () => {
-    if (discoverLoadingRef.current) return;
-    discoverLoadingRef.current = true;
-    setDiscoverLoading(true);
-    try {
-      discoverSeenRef.current = new Set();
-      discoverSeedIndexRef.current = 0;
-
-      const allSeeds = [
-        ...historyRef.current,
-        ...likedRef.current,
-        ...forYouRef.current,
-        ...popularRef.current,
-      ].filter((t) => t && t.id && !t.id.startsWith("local:"));
-
-      let newTracks: Track[] = [];
-
-      if (allSeeds.length > 0) {
-        const seedIndex = discoverSeedIndexRef.current % allSeeds.length;
-        discoverSeedIndexRef.current += 1;
-        const seed = allSeeds[seedIndex];
-        try {
-          const related = await Music.related(seed.id);
-          newTracks = related.filter((t) => t.id && !discoverSeenRef.current.has(t.id) && hasValidArt(t));
-        } catch {}
-      }
-
-      if (newTracks.length < 10 && allSeeds.length > 1) {
-        const nextSeedIndex = discoverSeedIndexRef.current % allSeeds.length;
-        discoverSeedIndexRef.current += 1;
-        const nextSeed = allSeeds[nextSeedIndex];
-        try {
-          const moreRelated = await Music.related(nextSeed.id);
-          const unseen = moreRelated.filter((t) => t.id && !discoverSeenRef.current.has(t.id) && hasValidArt(t));
-          newTracks = [...newTracks, ...unseen];
-        } catch {}
-      }
-
-      if (newTracks.length < 10) {
-        const unseenPopular = popularRef.current.filter((t) => t.id && !discoverSeenRef.current.has(t.id) && hasValidArt(t));
-        if (unseenPopular.length > 0) {
-          newTracks = [...newTracks, ...unseenPopular];
-        }
-      }
-
-      if (newTracks.length < 10) {
-        try {
-          const fallbackQueries = ["popular hits", "trending songs", "new music pop", "chill vibes", "indie favorites"];
-          const query = fallbackQueries[discoverSeedIndexRef.current % fallbackQueries.length];
-          discoverSeedIndexRef.current += 1;
-          const searchTracks = await Music.search(query);
-          const unseenSearch = searchTracks.filter((t) => t.id && !discoverSeenRef.current.has(t.id) && hasValidArt(t));
-          newTracks = [...newTracks, ...unseenSearch];
-        } catch {}
-      }
-
-      if (newTracks.length > 0) {
-        for (const t of newTracks) {
-          discoverSeenRef.current.add(t.id);
-        }
-        const now = Date.now();
-        setDiscoverTracks(newTracks);
-        saveDiscoverCache(newTracks, discoverSeedIndexRef.current, now);
-      }
-    } finally {
-      discoverLoadingRef.current = false;
-      setDiscoverLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (discoverTracks.length === 0) {
-      void refreshDiscover();
-    }
-  }, [discoverTracks.length, refreshDiscover]);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      const cache = getDiscoverCache();
-      if (Date.now() - cache.timestamp >= DISCOVER_REFRESH_INTERVAL_MS) {
-        void refreshDiscover();
-      }
-    }, 60 * 1000);
-
-    return () => window.clearInterval(timer);
-  }, [refreshDiscover]);
-
-
-  const [mixTracks, setMixTracks] = useState<Track[]>(() => (mix && cachedMix(mix)) || []);
-  const [mixError, setMixError] = useState("");
-  const [mixLoading, setMixLoading] = useState(() => Boolean(mix && !cachedMix(mix)));
-  const [mixRetry, setMixRetry] = useState(0);
-
-  useEffect(() => {
-    if (!mixes.length) return;
-    let active = true;
-    let index = 0;
-    const warm = async () => {
-      while (active && index < mixes.length) {
-        const track = mixes[index++];
-        try {
-          const items = await loadMix(track);
-          if (active) items.slice(0, 12).forEach((item) => preloadArtworkSource(item.album_art_url, 40));
-        } catch (error) {
-          console.warn("Could not preload daily mix", error);
-        }
-      }
-    };
-    const timer = window.setTimeout(() => { void warm(); void warm(); }, 500);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [mixes.map((m) => m.id).join(",")]);
-
-  useEffect(() => {
-    if (!mix) return;
-    const cached = mixRetry === 0 && cachedMix(mix);
-    if (cached) {
-      setMixTracks(cached);
-      setMixLoading(false);
-      setMixError("");
-      return;
-    }
-    let active = true;
-    if (mixRetry > 0) clearRelatedTracks(mix.id);
-    setMixTracks([]); setMixError(""); setMixLoading(true);
-    loadMix(mix).then((full) => {
-      if (active) setMixTracks(full);
-    }).catch(() => {
-      if (active) setMixError("couldn't load this mix");
-    }).finally(() => {
-      if (active) setMixLoading(false);
-    });
-    return () => { active = false; };
-  }, [mix, mixRetry]);
   if (searchQuery) return <SearchResults query={searchQuery} params={searchParams} onCategory={onSearchCategory} current={current} playing={playing} onPlay={onPlay} onArtist={onArtist} onAlbum={onAlbum || (() => {})} onPlaylist={onPlaylist || (() => {})} />;
-  if (mix) return <CatalogCollection kind="playlist" searchContext="mix" id={`mix:${mix.id}`} category="Made for you" localData={{ id: `mix:${mix.id}`, title: "Daily Mix", author: "", description: `${mix.artist} and more music to get lost in`, artwork_url: mix.album_art_url, tracks: mixTracks }} loading={mixLoading} loadError={mixError} onRetry={() => setMixRetry((value) => value + 1)} onBack={onBack} onPlay={onPlay} onArtist={onArtist} current={current} playing={playing} />;
+  if (mix) return <DailyMix key={`${mix.id}:${privateListening}`} track={mix} liked={liked} fallback={privateListening ? popular : forYou} privateListening={privateListening} onBack={onBack} onPlay={onPlay} onArtist={onArtist} current={current} playing={playing} />;
 
   return <>
     <div className="home-hero-wrap">
@@ -705,7 +475,6 @@ function FeedContent({ history, popular, forYou, searchQuery, searchParams, onSe
       title="Discover"
       description="A mix shaped around your listening"
       count={discoverTracks.length}
-      onNearEnd={loadMoreDiscover}
       actions={
         <button
           className="quick-picks-play"
@@ -713,7 +482,7 @@ function FeedContent({ history, popular, forYou, searchQuery, searchParams, onSe
           disabled={!discoverTracks.length}
           onClick={() => {
             const playable = discoverTracks.filter((track) => track?.id && hasArtworkURL(track.album_art_url));
-            if (playable[0]) onPlay(playable[0], playable);
+            if (playable[0]) onPlay(playable[0], playable, { collection: true });
           }}
         >
           <Play size={16} fill="currentColor" />
@@ -773,6 +542,9 @@ function FeedContent({ history, popular, forYou, searchQuery, searchParams, onSe
       )}
     </FeedSection>
     <FeedSection title="Recents" description="Your latest listens" count={history.length} empty={<div className="feed-empty"><History size={28} /><strong>nothing here yet</strong><span>songs you listen to will show up here</span></div>}>{(ref) => <Rows liked={liked} playlists={playlists} onLike={onLike} onAdd={onAdd} onArtist={onArtist} onQueue={onQueue} current={current} queue={queue} tracks={history} onPlay={onPlay} rowRef={ref} playing={playing} />}</FeedSection>
+    {recommendations.rediscovered.length > 0 && <FeedSection title="Forgotten Favorites" description="Songs worth coming back to" count={recommendations.rediscovered.length} empty={null}>
+      {(ref) => <Rows liked={liked} playlists={playlists} onLike={onLike} onAdd={onAdd} onArtist={onArtist} onQueue={onQueue} current={current} queue={queue} tracks={recommendations.rediscovered} onPlay={onPlay} rowRef={ref} playing={playing} />}
+    </FeedSection>}
     <FeedSection title="Daily Mix" description="A fresh mix of your favorites" count={mixes.length} empty={<div className="feed-empty"><Radio size={28} /><strong>no mixes yet</strong><span>listen to a few songs to get your daily mix</span></div>}>{(ref) => {
       const visibleMixes = mixes.filter((track) => hasArtworkURL(track.album_art_url) && !failedMixIds.has(track.id));
       const pages = chunkTracks(visibleMixes, 8);
@@ -781,7 +553,7 @@ function FeedContent({ history, popular, forYou, searchQuery, searchParams, onSe
           {pages.map((page, pageIndex) => (
             <div className="daily-mix-grid" key={`daily-mix-page-${pageIndex}`}>
               {page.map((track, index) => (
-                <button className="mix-card" key={track.id} type="button" onClick={() => onMix(track)}>
+                <button className="mix-card" key={track.id} type="button" onClick={() => onMix(track)} onPointerEnter={() => preloadOnIntent(track)} onPointerLeave={() => window.clearTimeout(mixIntent.current)} onFocus={() => preloadOnIntent(track)} onBlur={() => window.clearTimeout(mixIntent.current)}>
                   <Artwork src={track.album_art_url} size={280} lazy onFail={() => setFailedMixIds((prev) => new Set(prev).add(track.id))} />
                   <span>Daily Mix {pageIndex * 8 + index + 1}</span>
                 </button>
@@ -791,7 +563,7 @@ function FeedContent({ history, popular, forYou, searchQuery, searchParams, onSe
         </div>
       );
     }}</FeedSection>
-    <QuickPicks tracks={forYou.length ? forYou : popular} onPlay={onPlay} onArtist={onArtist} current={current} playing={playing} />
+    <QuickPicks tracks={forYou} onPlay={onPlay} onArtist={onArtist} current={current} playing={playing} />
   </>;
 }
 

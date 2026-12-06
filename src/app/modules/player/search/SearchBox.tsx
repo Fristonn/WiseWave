@@ -420,7 +420,7 @@ export function SearchBox({
         )}
       </form>
       {showPanel && (
-        <div className="search-history">
+        <div className="search-history dropdown-surface">
           <div
             ref={list}
             id="search-history"

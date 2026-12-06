@@ -1,3 +1,20 @@
+## [0.1.3] - 2026-12-06
+
+### Added
+
+* **Personalized listening.** For You, Discover, and autoplay learn from your existing library and listening habits. Your taste profile stays on your device.
+* **More control over recommendations.** Use “Never recommend again” in a song’s menu to hide it from suggestions.
+
+### Changed
+
+* **Faster Daily Mixes.** WiseWave loads tracks ahead of time so mixes open faster.
+* **Simpler settings.** Menus open smoothly, lyrics options are easier to understand, and open source licenses slide into view.
+* **Built-in updates.** Check for updates in Settings to read what’s new, track the download, and restart when you’re ready.
+
+### Fixed
+
+* **Play the whole mix.** Daily Mix and Discover queue the songs you see so playback continues through the list.
+
 ## 0.1.2
 
 * matched the youtube music search order and added previews for pasted track and playlist links

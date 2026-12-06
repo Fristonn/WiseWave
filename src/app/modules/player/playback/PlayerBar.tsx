@@ -217,7 +217,7 @@ export function PlayerBar({
             </IconButton>
 
             {mixOpen && (
-              <div className="player-popover mix-popover">
+              <div className="player-popover mix-popover dropdown-surface">
                 <div className="mix-popover-header">
                   <strong className="mix-popover-title">
                     For you &lt;3
@@ -407,7 +407,7 @@ export function PlayerBar({
           </IconButton>
 
           {queueOpen && (
-            <div className="player-popover queue-popover">
+            <div className="player-popover queue-popover dropdown-surface">
               <div className="queue-popover-header">
                 <strong className="queue-popover-title">
                   Next in queue

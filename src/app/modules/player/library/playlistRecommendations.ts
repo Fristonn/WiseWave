@@ -1,5 +1,6 @@
 import type { Track } from "../../../mygo";
 import { loadRelatedTracks } from "../shared/relatedTracks";
+import { eligibleTasteTrack, rankTaste } from "../personalization/taste";
 
 export type RecommendationBucket = { seed: string; tracks: Track[] };
 
@@ -63,7 +64,7 @@ export function recommendedTracks(buckets: RecommendationBucket[], playlist: Tra
   for (const bucket of buckets) {
     for (const [index, track] of bucket.tracks.slice(0, 30).entries()) {
       const identity = songKey(track);
-      if (!/^[A-Za-z0-9_-]{11}$/.test(track.id) || !track.title.trim() || excluded.has(track.id) || (identity && savedSongs.has(identity))) continue;
+      if (!/^[A-Za-z0-9_-]{11}$/.test(track.id) || !track.title.trim() || excluded.has(track.id) || (identity && savedSongs.has(identity)) || !eligibleTasteTrack(track)) continue;
       const key = identities.get(track.id) || identity || track.id;
       identities.set(track.id, key);
       const quality = 1 / (1 + index / 5);
@@ -79,7 +80,8 @@ export function recommendedTracks(buckets: RecommendationBucket[], playlist: Tra
   }
   const score = (candidate: { track: Track; seeds: Set<string>; quality: number }) =>
     candidate.quality + 0.35 * Math.log2(candidate.seeds.size) + (artists.has(artistKey(candidate.track)) ? 0.1 : 0);
-  const ranked = [...candidates.values()].sort((a, b) => score(b) - score(a) || a.order - b.order);
+  const rankedBySource = [...candidates.values()].sort((a, b) => score(b) - score(a) || a.order - b.order);
+  const ranked = rankTaste(rankedBySource.map(({ track }) => track), [], playlist).map((track) => ({ track }));
   const selected: Track[] = [];
   const selectedArtists = new Map<string, number>();
   while (ranked.length && selected.length < limit) {
