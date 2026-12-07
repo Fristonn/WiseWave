@@ -1,10 +1,15 @@
 package cache
 
 import (
+	"net/http"
 	"sync"
 	"time"
 	"wisewave-runtime/internal/innertube"
 )
+
+func StreamURLRejected(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusGone
+}
 
 type CacheEntry struct {
 	Stream    innertube.ResolvedAudioStream
@@ -94,4 +99,3 @@ func (c *StreamCache) Invalidate(videoID string) {
 	defer c.mu.Unlock()
 	delete(c.entries, videoID)
 }
-

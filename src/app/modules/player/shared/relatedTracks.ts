@@ -3,23 +3,33 @@ import { cachedRelations, diversifyTracks, loadTaste, rankTaste, uniqueRecommend
 
 const relatedTTL = 7 * 86_400_000;
 const relatedCache = new Map<string, { tracks: Track[]; expiresAt: number }>();
-const relatedRequests = new Map<string, Promise<Track[]>>();
+const relatedRequests = new Map<string, { refresh: boolean; promise: Promise<Track[]> }>();
+
+export function supportsRelatedTracks(id: string): boolean {
+  return /^[A-Za-z0-9_-]{11}$/.test(id);
+}
 
 function getCachedRelatedTracks(id: string): Track[] | undefined {
-  if (!/^[A-Za-z0-9_-]{11}$/.test(id)) return [];
+  if (!supportsRelatedTracks(id)) return [];
   const cached = relatedCache.get(id);
   if (cached && cached.expiresAt > Date.now()) return cached.tracks;
   const saved = cachedRelations(id);
   if (saved && Date.now() - saved.fetchedAt < relatedTTL) return saved.tracks;
 }
 
-export function loadRelatedTracks(id: string, refresh = false) {
-  if (!/^[A-Za-z0-9_-]{11}$/.test(id)) return Promise.resolve([]);
+export function loadRelatedTracks(id: string, refresh = false): Promise<Track[]> {
+  if (!supportsRelatedTracks(id)) return Promise.resolve([]);
   const cached = getCachedRelatedTracks(id);
   if (cached && !refresh) return Promise.resolve(cached);
   const pending = relatedRequests.get(id);
-  if (pending) return pending;
-  const request = loadTaste().then(async () => {
+  const withFallback = (promise: Promise<Track[]>) => refresh ? promise : promise.catch((error: unknown) => {
+    const previous = relatedCache.get(id)?.tracks ?? cachedRelations(id)?.tracks;
+    if (previous?.length) return previous;
+    throw error;
+  });
+  if (pending && (!refresh || pending.refresh)) return withFallback(pending.promise);
+  const ready = pending ? pending.promise.then(() => {}, () => {}) : loadTaste();
+  const request = ready.then(async () => {
     const existing = getCachedRelatedTracks(id);
     if (existing && !refresh) return existing;
     const tracks = await Music.related(id);
@@ -31,13 +41,11 @@ export function loadRelatedTracks(id: string, refresh = false) {
     }
     relatedCache.set(id, { tracks: related, expiresAt: Date.now() + (related.length ? relatedTTL : 60_000) });
     return related;
-  }).catch((error: unknown) => {
-    const previous = relatedCache.get(id)?.tracks ?? cachedRelations(id)?.tracks;
-    if (previous?.length) return previous;
-    throw error;
-  }).finally(() => relatedRequests.delete(id));
-  relatedRequests.set(id, request);
-  return request;
+  }).finally(() => {
+    if (relatedRequests.get(id)?.promise === request) relatedRequests.delete(id);
+  });
+  relatedRequests.set(id, { refresh, promise: request });
+  return withFallback(request);
 }
 
 function assembleMix(track: Track, related: Track[], liked: Track[], fallback: Track[], neutral: boolean) {
@@ -54,7 +62,7 @@ export function cachedMix(track: Track, liked: Track[], fallback: Track[], neutr
 
 export async function loadMix(track: Track, liked: Track[] = [], fallback: Track[] = [], neutral = false, refresh = false) {
   const related = await loadRelatedTracks(track.id, refresh).catch((error: unknown) => {
-    if (fallback.length) return [];
+    if (!refresh && fallback.length) return [];
     throw error;
   });
   return assembleMix(track, related, liked, fallback, neutral);

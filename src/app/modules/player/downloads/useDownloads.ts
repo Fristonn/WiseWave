@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isMyGo } from "mygo-runtime";
-import { Music, events, type OfflineTrack, type Track } from "../../../mygo";
+import { Music, events, type DownloadResult, type OfflineTrack, type Track } from "../../../mygo";
 import { trackDurationSeconds } from "../shared/trackDuration";
 import { useSnackbar } from "../../../shared/ui/Snackbar";
 
@@ -16,6 +16,18 @@ export function downloadedTrack(item: OfflineTrack): Track {
   };
 }
 
+function savedDownload(track: Track, result: DownloadResult): OfflineTrack {
+  return {
+    id: result.track_id, title: result.title, artist: result.artist, album: result.album,
+    audio_file_name: result.audio_file_path.split(/[\\/]/).at(-1) || "",
+    audio_file_path: result.audio_file_path, file_size_bytes: result.file_size_bytes,
+    lyrics_file_path: result.lyrics_file_path, ttml_file_path: result.ttml_file_path,
+    has_lyrics: Boolean(result.lyrics_file_path), has_ttml: Boolean(result.ttml_file_path),
+    modified_at: Date.now(), duration: track.duration, duration_seconds: track.duration_seconds,
+    album_art_url: track.album_art_url, is_explicit: track.is_explicit,
+  };
+}
+
 export function useDownloads() {
   const show = useSnackbar();
   const [saved, setSaved] = useState<OfflineTrack[]>([]);
@@ -28,15 +40,21 @@ export function useDownloads() {
   const refreshVersion = useRef(0);
   const refresh = useCallback(async () => {
     const version = ++refreshVersion.current;
-    const tracks = await Music.listDownloads();
-    if (version !== refreshVersion.current) return;
-    savedIDs.current = new Set((tracks || []).map((track) => track.id));
-    setSaved(tracks || []);
-    setError("");
+    try {
+      const tracks = await Music.listDownloads() ?? [];
+      if (version !== refreshVersion.current) return;
+      savedIDs.current = new Set(tracks.map((track) => track.id));
+      setSaved(tracks);
+      setError("");
+    } catch {
+      if (version === refreshVersion.current) setError("couldn't load your downloads. try again");
+    } finally {
+      if (version === refreshVersion.current) setLoading(false);
+    }
   }, []);
   const reload = useCallback(() => {
     setLoading(true);
-    void refresh().catch(() => setError("couldn't load your downloads. try again")).finally(() => setLoading(false));
+    void refresh();
   }, [refresh]);
   useEffect(reload, [reload]);
   useEffect(() => {
@@ -58,23 +76,31 @@ export function useDownloads() {
 
   const download = useCallback((track: Track) => {
     if (savedIDs.current.has(track.id) || pendingIDs.current.has(track.id)) return;
-    pendingIDs.current.add(track.id);
     const source = { ...track, duration_seconds: trackDurationSeconds(track) };
+    pendingIDs.current.add(track.id);
     setJobs((items) => [...items.filter((item) => item.track.id !== track.id), { track: source, status: "queued" }]);
     chain.current = chain.current.then(async () => {
       setJobs((items) => items.map((item) => item.track.id === track.id ? { ...item, status: "downloading", error: undefined } : item));
+      let result: DownloadResult | null;
       try {
-        await Music.download(source);
-        await refresh();
-        setJobs((items) => items.filter((item) => item.track.id !== track.id));
+        result = await Music.download(source);
+        if (!result) throw new Error("missing download result");
       } catch {
         setJobs((items) => items.map((item) => item.track.id === track.id ? { ...item, status: "failed", error: "couldn't download this song. try again" } : item));
         show({ text: "couldn't download this song. try again" });
-      } finally {
-        pendingIDs.current.delete(track.id);
+        return;
       }
+      const item = savedDownload(source, result);
+      savedIDs.current.add(track.id);
+      setSaved((items) => [item, ...items.filter((savedTrack) => savedTrack.id !== track.id)]);
+      setJobs((items) => items.filter((job) => job.track.id !== track.id));
+      await refresh();
+    }).finally(() => {
+      pendingIDs.current.delete(track.id);
+    }).catch(() => {
+      reload();
     });
-  }, [refresh, show]);
+  }, [refresh, reload, show]);
 
   const state = useCallback((id: string): DownloadState => {
     if (saved.some((track) => track.id === id)) return "saved";
@@ -85,15 +111,14 @@ export function useDownloads() {
     pendingIDs.current.add(track.id);
     try {
       await Music.deleteDownload(track.id);
-      refreshVersion.current++;
       savedIDs.current.delete(track.id);
       setSaved((items) => items.filter((item) => item.id !== track.id));
       setError("");
+      void refresh();
       show({ text: "download deleted" });
       return true;
     } catch {
       setError("couldn't delete this download. try again");
-      void refresh().catch(() => {});
       return false;
     } finally {
       pendingIDs.current.delete(track.id);

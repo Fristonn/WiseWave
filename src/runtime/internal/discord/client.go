@@ -16,6 +16,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -78,10 +79,12 @@ type Identity struct {
 }
 
 type Session struct {
-	updates       chan State
-	stop          chan struct{}
+	updates       chan struct{}
+	stateMu       sync.Mutex
+	latestState   State
+	ctx           context.Context
+	cancel        context.CancelFunc
 	done          chan struct{}
-	stopOnce      sync.Once
 	retryInterval time.Duration
 	identityMu    sync.RWMutex
 	identity      Identity
@@ -113,8 +116,9 @@ func newSessionWithRetryInterval(id ApplicationID, dial dialFunc, interval time.
 	if interval <= 0 {
 		interval = retryInterval
 	}
+	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{
-		updates: make(chan State, 1), stop: make(chan struct{}), done: make(chan struct{}),
+		updates: make(chan struct{}, 1), ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		retryInterval: interval,
 	}
 	go s.run(id, dial)
@@ -122,28 +126,29 @@ func newSessionWithRetryInterval(id ApplicationID, dial dialFunc, interval time.
 }
 
 func (s *Session) Update(state State) {
-	select {
-	case <-s.stop:
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if s.ctx.Err() != nil {
 		return
-	default:
 	}
+	s.latestState = state
 	select {
-	case s.updates <- state:
+	case s.updates <- struct{}{}:
 	default:
-		select {
-		case <-s.updates:
-		default:
-		}
-		select {
-		case s.updates <- state:
-		case <-s.stop:
-		}
 	}
 }
 
 func (s *Session) Close() {
-	s.stopOnce.Do(func() { close(s.stop) })
+	s.cancel()
 	<-s.done
+}
+
+func (state State) hasActivity() bool {
+	return state.Playing && state.VideoID != ""
+}
+
+func (state State) needsConnection() bool {
+	return state.Connect || state.hasActivity()
 }
 
 func (s *Session) run(id ApplicationID, dial dialFunc) {
@@ -163,10 +168,10 @@ func (s *Session) run(id ApplicationID, dial dialFunc) {
 		if conn == nil {
 			return
 		}
-		if clear && reader != nil {
-			if err := setActivity(conn, reader, nil); err != nil {
-				log.Printf("clear Discord Rich Presence: %v", err)
-			}
+		if clear && sent && reader != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 250*time.Millisecond)
+			_ = setActivity(ctx, conn, reader, nil)
+			cancel()
 		}
 		if reader != nil {
 			close(reader.stop)
@@ -182,22 +187,11 @@ func (s *Session) run(id ApplicationID, dial dialFunc) {
 
 	update := func(state State) {
 		latest = state
-		needsConnection := state.Connect || (state.Playing && state.VideoID != "")
-		if !needsConnection {
-			if sent && conn != nil && reader != nil {
-				if err := setActivity(conn, reader, nil); err != nil {
-					log.Printf("clear Discord Rich Presence: %v", err)
-					closeConnection(false)
-				}
-				sent = false
-				lastSent = activityKey{}
-			}
+		if s.ctx.Err() != nil {
 			return
 		}
-		if conn == nil && !time.Now().Before(retryAt) {
-			ctx, cancel := context.WithTimeout(context.Background(), rpcTimeout)
-			connected, identity, err := connect(ctx, id, dial)
-			cancel()
+		if state.needsConnection() && conn == nil && !time.Now().Before(retryAt) {
+			connected, identity, err := connect(s.ctx, id, dial)
 			if err != nil {
 				retryAt = time.Now().Add(s.retryInterval)
 				return
@@ -211,7 +205,15 @@ func (s *Session) run(id ApplicationID, dial dialFunc) {
 		if conn == nil {
 			return
 		}
-		if !state.Playing || state.VideoID == "" {
+		if !state.hasActivity() {
+			if sent {
+				if err := setActivity(s.ctx, conn, reader, nil); err != nil {
+					log.Printf("clear Discord Rich Presence: %v", err)
+					closeConnection(false)
+					retryAt = time.Now().Add(s.retryInterval)
+				}
+				sent = false
+			}
 			return
 		}
 
@@ -228,7 +230,7 @@ func (s *Session) run(id ApplicationID, dial dialFunc) {
 			startedAt = lastStartedAt
 		}
 		activity := makeActivity(state, startedAt)
-		if err := setActivity(conn, reader, activity); err != nil {
+		if err := setActivity(s.ctx, conn, reader, activity); err != nil {
 			log.Printf("update Discord Rich Presence: %v", err)
 			closeConnection(false)
 			retryAt = time.Now().Add(s.retryInterval)
@@ -240,10 +242,13 @@ func (s *Session) run(id ApplicationID, dial dialFunc) {
 
 	for {
 		select {
-		case state := <-s.updates:
+		case <-s.updates:
+			s.stateMu.Lock()
+			state := s.latestState
+			s.stateMu.Unlock()
 			update(state)
 		case <-ticker.C:
-			if latest.Playing && conn == nil {
+			if latest.needsConnection() && conn == nil {
 				update(latest)
 			}
 		case result, ok := <-incoming:
@@ -254,7 +259,7 @@ func (s *Session) run(id ApplicationID, dial dialFunc) {
 				closeConnection(false)
 				retryAt = time.Now().Add(s.retryInterval)
 			}
-		case <-s.stop:
+		case <-s.ctx.Done():
 			closeConnection(true)
 			return
 		}
@@ -351,10 +356,10 @@ func validArtworkURL(raw string) string {
 		return raw
 	}
 	parsed, err := url.Parse(raw)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || utf8.RuneCountInString(raw) > 256 {
 		return ""
 	}
-	return truncate(raw, 256)
+	return raw
 }
 
 func truncate(text string, limit int) string {
@@ -364,45 +369,56 @@ func truncate(text string, limit int) string {
 	return string([]rune(text)[:limit])
 }
 
-func connect(ctx context.Context, id ApplicationID, dial dialFunc) (net.Conn, Identity, error) {
+func connect(parent context.Context, id ApplicationID, dial dialFunc) (net.Conn, Identity, error) {
+	ctx, cancel := context.WithTimeout(parent, rpcTimeout)
+	defer cancel()
 	conn, err := dial(ctx)
 	if err != nil {
 		return nil, Identity{}, err
 	}
-	if err := writeFrame(conn, nil, handshakeCode, map[string]any{"v": rpcVersion, "client_id": string(id)}); err != nil {
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	identity, err := handshake(ctx, conn, id)
+	stopped := stop()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil || !stopped {
 		_ = conn.Close()
 		return nil, Identity{}, err
 	}
-	for {
-		opcode, body, err := readPacket(conn, rpcTimeout)
+	return conn, identity, nil
+}
+
+func handshake(ctx context.Context, conn net.Conn, id ApplicationID) (Identity, error) {
+	if err := writeFrame(conn, nil, handshakeCode, map[string]any{"v": rpcVersion, "client_id": string(id)}); err != nil {
+		return Identity{}, err
+	}
+	for ctx.Err() == nil {
+		opcode, body, err := readPacket(conn)
 		if err != nil {
-			_ = conn.Close()
-			return nil, Identity{}, err
+			return Identity{}, err
 		}
 		if opcode == pingOpcode {
 			if err := writePacket(conn, nil, pongOpcode, body); err != nil {
-				_ = conn.Close()
-				return nil, Identity{}, err
+				return Identity{}, err
 			}
 			continue
 		}
 		if opcode != frameOpcode {
-			_ = conn.Close()
-			return nil, Identity{}, fmt.Errorf("unexpected Discord handshake response opcode %d", opcode)
+			return Identity{}, fmt.Errorf("unexpected Discord handshake response opcode %d", opcode)
 		}
 		var message rpcMessage
 		if err := json.Unmarshal(body, &message); err != nil {
-			_ = conn.Close()
-			return nil, Identity{}, err
+			return Identity{}, err
 		}
 		if message.Event == "ERROR" {
-			_ = conn.Close()
-			return nil, Identity{}, fmt.Errorf("discord RPC handshake error: %s", message.Data)
+			return Identity{}, fmt.Errorf("discord RPC handshake error: %s", message.Data)
 		}
 		if message.Event == "READY" {
-			return conn, identityFromReady(message.Data), nil
+			return identityFromReady(message.Data), nil
 		}
 	}
+	return Identity{}, ctx.Err()
 }
 
 func identityFromReady(data json.RawMessage) Identity {
@@ -459,7 +475,7 @@ func startRPCReader(conn net.Conn) *rpcReader {
 			}
 		}
 		for {
-			opcode, body, err := readPacket(conn, 0)
+			opcode, body, err := readPacket(conn)
 			if err != nil {
 				emit(rpcReadResult{err: err})
 				return
@@ -493,7 +509,15 @@ func startRPCReader(conn net.Conn) *rpcReader {
 	return reader
 }
 
-func setActivity(conn net.Conn, reader *rpcReader, current *activity) error {
+func setActivity(parent context.Context, conn net.Conn, reader *rpcReader, current *activity) error {
+	ctx, cancel := context.WithTimeout(parent, rpcTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+
 	nonce := strconv.Itoa(os.Getpid()) + "-" + strconv.FormatUint(nextNonce.Add(1), 10)
 	request := map[string]any{
 		"cmd":   "SET_ACTIVITY",
@@ -503,9 +527,7 @@ func setActivity(conn net.Conn, reader *rpcReader, current *activity) error {
 	if err := writeFrame(conn, &reader.writeMu, frameOpcode, request); err != nil {
 		return err
 	}
-	timer := time.NewTimer(rpcTimeout)
-	defer timer.Stop()
-	for {
+	for ctx.Err() == nil {
 		var message rpcMessage
 		select {
 		case result, ok := <-reader.events:
@@ -516,8 +538,8 @@ func setActivity(conn net.Conn, reader *rpcReader, current *activity) error {
 				return result.err
 			}
 			message = result.message
-		case <-timer.C:
-			return errors.New("timed out waiting for discord RPC response")
+		case <-ctx.Done():
+			return ctx.Err()
 		}
 		if message.Nonce != nonce {
 			continue
@@ -525,8 +547,9 @@ func setActivity(conn net.Conn, reader *rpcReader, current *activity) error {
 		if message.Command == "ERROR" || message.Event == "ERROR" {
 			return fmt.Errorf("discord RPC error: %s", message.Data)
 		}
-		return nil
+		return ctx.Err()
 	}
+	return ctx.Err()
 }
 
 func writeFrame(conn net.Conn, writeMu *sync.Mutex, opcode uint32, value any) error {
@@ -558,13 +581,7 @@ func writePacket(conn net.Conn, writeMu *sync.Mutex, opcode uint32, body []byte)
 	return writeAll(conn, body)
 }
 
-func readPacket(conn net.Conn, timeout time.Duration) (uint32, []byte, error) {
-	if timeout > 0 {
-		if err := conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
-			return 0, nil, err
-		}
-		defer func() { _ = conn.SetReadDeadline(time.Time{}) }()
-	}
+func readPacket(conn net.Conn) (uint32, []byte, error) {
 	var header [8]byte
 	if _, err := io.ReadFull(conn, header[:]); err != nil {
 		return 0, nil, err

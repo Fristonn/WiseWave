@@ -334,6 +334,7 @@ func (p *Playback) openOnlineAudio(ctx context.Context, cancel context.CancelFun
 		if !isHLS {
 			response, err = openResolvedAudio(ctx, p.music.http, stream)
 			if err != nil || (response != nil && response.StatusCode != http.StatusOK) {
+				p.music.streams.Invalidate(streamKey)
 				if response != nil {
 					_ = response.Body.Close()
 				}

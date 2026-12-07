@@ -1,14 +1,18 @@
 package app
 
 import (
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
 	"fmt"
 	"log"
-	"net/url"
+	"net"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	"github.com/gofiber/fiber/v2"
 	"github.com/gofiber/fiber/v2/middleware/cors"
@@ -31,32 +35,40 @@ import (
 func Run() error {
 	config.ConfigureDNS()
 	cfg := config.Load()
+	listener, failure := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", cfg.Port))
+	if failure != nil {
+		return fmt.Errorf("failed to listen: %w", failure)
+	}
+	defer listener.Close()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	app := fiber.New(fiber.Config{
 		AppName:      "WiseWave Native Runtime (Go Fiber)",
 		ServerHeader: "WiseWave",
 		ErrorHandler: err.FiberErrorHandler,
+		ReadTimeout:  15 * time.Second,
+		IdleTimeout:  60 * time.Second,
 	})
 
+	addr := listener.Addr().String()
+	baseURL := "http://" + addr
+	_, port, _ := net.SplitHostPort(addr)
+	localhost := net.JoinHostPort("localhost", port)
+	trustedOrigin := runtimeOrigin(cfg.Environment, baseURL, "http://"+localhost)
 	app.Use(recover.New())
 	app.Use(logger.New(logger.Config{
 		Format: "[${time}] ${status} - ${latency} ${method} ${path}\n",
 	}))
 
-	app.Use(func(c *fiber.Ctx) error {
-		if site := c.Get("Sec-Fetch-Site"); site == "cross-site" {
-			return c.Status(fiber.StatusForbidden).SendString("Forbidden cross-site request")
-		}
-		return c.Next()
-	})
+	app.Use(requireLocalRequest(addr, localhost, trustedOrigin))
 
 	app.Use(cors.New(cors.Config{
-		AllowOriginsFunc: allowedOrigin,
+		AllowOriginsFunc: trustedOrigin,
 		AllowHeaders:     "Origin, Content-Type, Accept, Range, Authorization",
 		AllowMethods:     "GET, POST, HEAD, OPTIONS",
 	}))
 
-	baseURL := fmt.Sprintf("http://127.0.0.1:%s", cfg.Port)
 	catalog := storage.NewCatalog(cfg.MediaDir, baseURL)
 	streamCache := cache.NewStreamCache()
 	tubeClient := innertube.NewClient()
@@ -70,6 +82,7 @@ func Run() error {
 	trackHandler := handlers.NewTrackHandler(catalog, tubeClient, spotifyClient)
 	lyricsHandler := handlers.NewLyricsHandler(lyricsService)
 	downloadHandler := handlers.NewDownloadHandler(downloadService)
+	authorizeWrite := requireWriteToken(os.Getenv("WISEWAVE_RUNTIME_TOKEN"))
 
 	api := app.Group("/api/v1")
 	{
@@ -99,13 +112,13 @@ func Run() error {
 		api.Get("/spotify/playlists/:id", trackHandler.GetSpotifyPlaylist)
 		api.Get("/spotify/playlists", trackHandler.GetSpotifyPlaylist)
 
-		api.Post("/download", downloadHandler.HandleDownload)
+		api.Post("/download", authorizeWrite, downloadHandler.HandleDownload)
 		api.Get("/offline/tracks", downloadHandler.HandleListOffline)
 		api.Get("/download/:id/audio", downloadHandler.HandleDownloadAudio)
 		api.Get("/download/:id/lyrics", downloadHandler.HandleDownloadLyrics)
 		api.Get("/download/:id/bundle", downloadHandler.HandleDownloadBundle)
 
-		api.Post("/rescan", func(c *fiber.Ctx) error {
+		api.Post("/rescan", authorizeWrite, func(c *fiber.Ctx) error {
 			count := catalog.Rescan()
 			return c.JSON(fiber.Map{
 				"message":        "Library rescan complete",
@@ -120,42 +133,98 @@ func Run() error {
 		api.Get("/lyrics", lyricsHandler.HandleLyrics)
 	}
 
-	go func() {
-		sigChan := make(chan os.Signal, 1)
-		signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
-		<-sigChan
-		log.Println("Shutting down WiseWave runtime...")
-		_ = app.Shutdown()
-	}()
-
-	addr := fmt.Sprintf("127.0.0.1:%s", cfg.Port)
-	log.Printf("WiseWave Runtime starting on http://127.0.0.1:%s\n", cfg.Port)
+	log.Printf("WiseWave Runtime starting on %s\n", baseURL)
 	log.Printf("Audio media directory: %s\n", cfg.MediaDir)
-	return app.Listen(addr)
+	return serveRuntime(ctx, app, listener)
 }
 
-func allowedOrigin(origin string) bool {
-	if origin == "" {
-		return true
+func requireLocalRequest(addr, localhost string, trustedOrigin func(string) bool) fiber.Handler {
+	return func(c *fiber.Ctx) error {
+		host := string(c.Request().Header.Host())
+		if host != addr && !strings.EqualFold(host, localhost) {
+			return c.SendStatus(fiber.StatusForbidden)
+		}
+		origin := c.Get("Origin")
+		if (origin != "" && !trustedOrigin(origin)) || (origin == "" && c.Get("Sec-Fetch-Site") == "cross-site") {
+			return c.Status(fiber.StatusForbidden).SendString("Forbidden cross-site request")
+		}
+		return c.Next()
 	}
-	parsed, err := url.Parse(origin)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Opaque != "" || parsed.User != nil || parsed.Path != "" || parsed.RawPath != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.ContainsAny(origin, "?#") {
-		return false
+}
+
+func runtimeOrigin(environment, bindOrigin, localhostOrigin string) func(string) bool {
+	return func(origin string) bool {
+		switch origin {
+		case bindOrigin, localhostOrigin:
+			return true
+		case "http://127.0.0.1:5173", "http://localhost:5173":
+			return environment == "development"
+		default:
+			return false
+		}
 	}
-	host := parsed.Hostname()
-	if host != "localhost" && host != "127.0.0.1" {
-		return false
+}
+
+func requireWriteToken(token string) fiber.Handler {
+	expected := sha256.Sum256([]byte(token))
+	return func(c *fiber.Ctx) error {
+		provided, hasBearer := strings.CutPrefix(c.Get(fiber.HeaderAuthorization), "Bearer ")
+		actual := sha256.Sum256([]byte(provided))
+		if token == "" || !hasBearer || subtle.ConstantTimeCompare(expected[:], actual[:]) != 1 {
+			c.Set(fiber.HeaderWWWAuthenticate, "Bearer")
+			return c.SendStatus(fiber.StatusUnauthorized)
+		}
+		return c.Next()
 	}
-	if parsed.Host == host {
-		return true
+}
+
+func serveRuntime(ctx context.Context, app *fiber.App, listener net.Listener) error {
+	ready := make(chan struct{})
+	result := make(chan error, 1)
+	go func() {
+		result <- app.Listener(&runtimeListener{Listener: listener, ready: ready})
+	}()
+	select {
+	case failure := <-result:
+		return failure
+	case <-ready:
 	}
-	if !strings.HasPrefix(parsed.Host, host+":") {
-		return false
+	select {
+	case failure := <-result:
+		return failure
+	case <-ctx.Done():
+		log.Println("Shutting down WiseWave runtime...")
+		shutdownErr := app.ShutdownWithTimeout(5 * time.Second)
+		serveErr := <-result
+		if shutdownErr != nil {
+			return shutdownErr
+		}
+		return serveErr
 	}
-	port := parsed.Port()
-	if port == "" {
-		return false
+}
+
+type runtimeListener struct {
+	net.Listener
+	ready chan struct{}
+	once  sync.Once
+}
+
+func (listener *runtimeListener) Accept() (net.Conn, error) {
+	listener.once.Do(func() { close(listener.ready) })
+	conn, err := listener.Listener.Accept()
+	if err != nil {
+		return nil, err
 	}
-	value, err := strconv.ParseUint(port, 10, 16)
-	return err == nil && value > 0
+	return runtimeConn{Conn: conn}, nil
+}
+
+type runtimeConn struct {
+	net.Conn
+}
+
+func (conn runtimeConn) Write(data []byte) (int, error) {
+	if err := conn.SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return 0, err
+	}
+	return conn.Conn.Write(data)
 }

@@ -116,7 +116,8 @@ func NewService(
 		lyricsService: lyricsService,
 		streamCache:   streamCache,
 		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout:       60 * time.Second,
+			CheckRedirect: jiosaavn.CheckMediaRedirect,
 		},
 	}
 }
@@ -158,6 +159,41 @@ func (s *Service) resolveStreamURL(trackID, title, artist string) (string, error
 		return "", fmt.Errorf("this stream cannot be saved for offline playback")
 	}
 	return stream.URL, nil
+}
+
+func (s *Service) openStream(streamURL string) (*http.Response, error) {
+	if s.streamOpener != nil {
+		return s.streamOpener(streamURL)
+	}
+	req, err := http.NewRequest(http.MethodGet, streamURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+	return s.httpClient.Do(req)
+}
+
+func (s *Service) openDownload(trackID, title, artist, streamURL string) (*http.Response, error) {
+	resp, err := s.openStream(streamURL)
+	if err == nil && cache.StreamURLRejected(resp.StatusCode) {
+		_ = resp.Body.Close()
+		s.streamCache.Invalidate(trackID)
+		streamURL, err = s.resolveStreamURL(trackID, title, artist)
+		if err == nil {
+			resp, err = s.openStream(streamURL)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("audio stream request failed: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		_ = resp.Body.Close()
+		if cache.StreamURLRejected(resp.StatusCode) {
+			s.streamCache.Invalidate(trackID)
+		}
+		return nil, fmt.Errorf("audio stream source returned HTTP %d", resp.StatusCode)
+	}
+	return resp, nil
 }
 
 func sanitizeFileName(name string) string {
@@ -264,26 +300,11 @@ func (s *Service) DownloadTrack(trackID, title, artist, album string, durationSe
 		defer os.Remove(targetDir)
 	}
 
-	req, err := http.NewRequest("GET", streamURL, nil)
+	resp, err := s.openDownload(trackID, title, artist, streamURL)
 	if err != nil {
-		return nil, fmt.Errorf("cannot prepare stream request: %w", err)
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
-
-	var resp *http.Response
-	if s.streamOpener != nil {
-		resp, err = s.streamOpener(streamURL)
-	} else {
-		resp, err = s.httpClient.Do(req)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("audio stream request failed: %w", err)
+		return nil, err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		return nil, fmt.Errorf("audio stream source returned HTTP %d", resp.StatusCode)
-	}
 
 	peekBuf := make([]byte, 512)
 	source := innertube.WrapIfSABR(resp)

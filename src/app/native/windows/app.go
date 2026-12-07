@@ -66,6 +66,7 @@ func Run(icon []byte) {
 	playback := player.NewPlayback(music)
 	trayControl.minimizeToTray.Store(true)
 	discord := integrations.NewDiscord()
+	mygo.App.OnQuit(discord.Close)
 	mediaSession := integrations.NewMediaSession(playback)
 	spotifyAccount := spotifyaccount.NewSpotifyAccount()
 	spotifyaccount.WireSpotifySearch(spotifyAccount, music.Search)

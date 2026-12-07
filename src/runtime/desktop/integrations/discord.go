@@ -92,10 +92,10 @@ func (d *Discord) Profile() DiscordProfile {
 			return DiscordProfile{}
 		}
 		d.session = discord.New(id)
+		d.session.Update(discord.State{Connect: true})
 	}
 	session := d.session
 	d.mu.Unlock()
-	session.Update(discord.State{Connect: true})
 	identity := session.Identity()
 	return DiscordProfile{ID: identity.ID, Username: identity.Username, GlobalName: identity.GlobalName, Avatar: identity.Avatar, Bot: identity.Bot, PublicFlags: identity.PublicFlags}
 }
@@ -112,7 +112,7 @@ func (d *Discord) Update(state DiscordState) {
 	}
 	if !state.Playing || state.TrackID == "" {
 		if d.session != nil {
-			d.session.Update(discord.State{})
+			d.session.Update(discord.State{Connect: true})
 		}
 		return
 	}
@@ -147,6 +147,7 @@ func (d *Discord) Update(state DiscordState) {
 	}
 
 	d.session.Update(discord.State{
+		Connect:     true,
 		VideoID:     state.TrackID,
 		Title:       state.Title,
 		Artist:      state.Artist,

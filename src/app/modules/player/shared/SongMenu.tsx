@@ -10,6 +10,7 @@ import { DeleteConfirmation } from "../library/PlaylistMenu";
 import { artistNames } from "./ArtistLinks";
 import type { DownloadState } from "../downloads/useDownloads";
 import { recommendationExcluded, setRecommendationExcluded } from "../personalization/taste";
+import { supportsRelatedTracks } from "./relatedTracks";
 
 type Location = { kind: "downloads" } | { kind: "liked" } | { kind: "playlist"; id: string } | { kind: "queue"; index: number };
 type MenuState = { track: Track; x: number; y: number; location?: Location };
@@ -26,7 +27,7 @@ export function SongMenuTarget({ track, className, children }: { track: Track; c
   return <div className={className} onContextMenu={(event) => open(event, track)}>{children}</div>;
 }
 
-export function SongMenuProvider({ children, liked, playlists, onLike, onAdd, onCreateAndAdd, onRemove, onQueue, onRemoveQueue, onArtist, onAlbum, onRadio, onError, onDownload, onDeleteDownload, downloadState }: {
+export function SongMenuProvider({ children, liked, playlists, onLike, onAdd, onCreateAndAdd, onRemove, onQueue, onRemoveQueue, onArtist, onAlbum, onRadio, hasMixFallback, onError, onDownload, onDeleteDownload, downloadState }: {
   children: ReactNode;
   liked: Track[];
   playlists: Playlist[];
@@ -39,6 +40,7 @@ export function SongMenuProvider({ children, liked, playlists, onLike, onAdd, on
   onArtist: (track: Track) => void;
   onAlbum: (id: string, track: Track) => void;
   onRadio: (track: Track) => void;
+  hasMixFallback: boolean;
   onError: (message: string) => void;
   onDownload: (track: Track) => void;
   onDeleteDownload: (track: Track) => Promise<void>;
@@ -141,7 +143,7 @@ export function SongMenuProvider({ children, liked, playlists, onLike, onAdd, on
           <button type="button" role="menuitem" aria-haspopup="menu" aria-expanded={submenu} onPointerEnter={() => setSubmenu(true)} onClick={() => setSubmenu(true)}><svg viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><path d="M14.25 11.25A.75.75 0 0115 12v1.5h1.5a.75.75 0 010 1.5H15v1.5a.75.75 0 01-1.5 0V15H12a.75.75 0 010-1.5h1.5V12a.75.75 0 01.75-.75Zm-4.5 3H3a.75.75 0 010-1.5h6.75v1.5Zm5.25-6a.75.75 0 010 1.5H3a.75.75 0 010-1.5h12Zm0-4.5a.75.75 0 010 1.5H3a.75.75 0 010-1.5h12Z" /></svg><span>Add to playlist</span><ChevronRight /></button>
           <button type="button" role="menuitem" className={saved ? "song-menu-danger" : undefined} onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onLike(track))}><Heart className={saved ? "song-menu-liked" : undefined} fill={saved ? "currentColor" : "none"} /><span>{saved ? "Remove from Liked Songs" : "Save to Liked Songs"}</span></button>
           <div className="song-menu-divider" role="separator" />
-          <button type="button" role="menuitem" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onRadio(track))}><Radio /><span>Play Mix</span></button>
+          {(hasMixFallback || supportsRelatedTracks(track.id)) && <button type="button" role="menuitem" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onRadio(track))}><Radio /><span>Play Mix</span></button>}
           <button type="button" role="menuitem" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => {
             void setRecommendationExcluded(track, !excluded).catch(() => onError("couldn't update recommendations"));
           })}><Ban /><span>{excluded ? "Allow in recommendations" : "Never recommend again"}</span></button>

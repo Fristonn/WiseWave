@@ -246,12 +246,12 @@ export function PlaylistSongPicker({ tracks, savedTrackIds, onAdd, onArtist, pla
     }
     let active = true;
     const fresh = refresh !== completedRefresh.current;
-    void loadRecommendationBuckets(seeds.split(","), fresh).then((buckets) => {
+    void loadRecommendationBuckets(seeds.split(","), fresh).then(({ buckets, failed }) => {
       if (!active) return;
       completedRefresh.current = refresh;
       setRecommendations((previous) => !buckets.length && previous?.seeds === seeds
-        ? previous
-        : { buckets, seeds, refresh, failed: buckets.length === 0 });
+        ? { ...previous, failed }
+        : { buckets, seeds, refresh, failed });
     });
     return () => { active = false; };
   }, [refresh, seeds]);
@@ -311,8 +311,9 @@ export function PlaylistSongPicker({ tracks, savedTrackIds, onAdd, onArtist, pla
       <div hidden={searching || showEmpty}>
         {rows.length > 0 ? <SongPickerRows tracks={rows} onAdd={addTrack} onArtist={onArtist} playback={playback} numbered />
           : (recommendations || !seeds) && <p className="playlist-picker-status" role="status">
-            {recommendations?.failed ? "couldn't load recommendations" : "no recommendations yet"}
+            {recommendations?.failed ? "couldn't load recommendations" : !seeds ? "add a youtube music song to get recommendations" : "no recommendations yet"}
           </p>}
+        {rows.length > 0 && recommendations?.failed && <p className="playlist-picker-status" role="status">couldn't refresh recommendations</p>}
         {seeds && <div className="playlist-picker-refresh">
           <button className="playlist-picker-button" type="button" onClick={() => setRefresh((value) => value + 1)}>Refresh</button>
         </div>}
