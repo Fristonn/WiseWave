@@ -141,32 +141,9 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 		return errors.New("Invalid track")
 	}
 	p.mu.Lock()
+	p.releaseTrackLocked()
 	p.currentID = id
-	p.version++
-	if p.cancel != nil {
-		p.cancel()
-		p.cancel = nil
-	}
-	p.clearEndWatch()
-	p.endDecoder = nil
 	version := p.version
-	if p.player != nil {
-		p.player.Close()
-		p.player = nil
-	}
-	if closer, ok := p.decoder.(interface{ Close() error }); ok {
-		_ = closer.Close()
-	}
-	if p.streamBuf != nil {
-		p.streamBuf.Close()
-		p.streamBuf = nil
-	}
-	p.decoder = nil
-	p.err = ""
-	p.bitrate = 0
-	p.codec = ""
-	p.duration = 0
-	p.loudness = 0
 	limit := int(p.maxBitrate.Load())
 	p.mu.Unlock()
 
@@ -453,10 +430,35 @@ func (p *Playback) Resume() {
 func (p *Playback) Stop() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.player != nil {
-		p.clearEndWatch()
-		p.player.Stop()
+	p.releaseTrackLocked()
+}
+
+func (p *Playback) releaseTrackLocked() {
+	p.version++
+	if p.cancel != nil {
+		p.cancel()
+		p.cancel = nil
 	}
+	p.clearEndWatch()
+	p.endDecoder = nil
+	if p.player != nil {
+		p.player.Close()
+		p.player = nil
+	}
+	if closer, ok := p.decoder.(interface{ Close() error }); ok {
+		_ = closer.Close()
+	}
+	if p.streamBuf != nil {
+		p.streamBuf.Close()
+		p.streamBuf = nil
+	}
+	p.decoder = nil
+	p.currentID = ""
+	p.err = ""
+	p.bitrate = 0
+	p.codec = ""
+	p.duration = 0
+	p.loudness = 0
 }
 
 func (p *Playback) Reset() error {

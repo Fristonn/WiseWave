@@ -1,3 +1,21 @@
+## [0.1.4] - 2026-12-07
+
+### Added
+
+* **Customize Discord activity.** Choose WiseWave, YouTube Music, One More Song, or your own “Listening to” name in Settings.
+* **Show album details on Discord.** The Album Details layout adds the album below the track title and artist when album information is available. Choose Minimal for the compact card.
+
+### Changed
+
+* **Clearer Island colors.** The Island picks a more visible accent from the cover art, so the spectrum bars are easier to see with dark artwork.
+
+### Fixed
+
+* **Discover, Daily Mix, and For You stay populated when covers fail.** Missing or unavailable artwork no longer hides playable songs or mixes. When the catalog is unavailable, For You and Daily Mix can still draw from your liked songs, playlists, and listening history.
+* **Discover shows available recommendations sooner.** The first batch of related tracks can appear while WiseWave is still looking up the rest.
+* **Lyrics follow lead and backing vocals.** Backing vocals can highlight on their own timing, and lyrics with usable word timing keep their word-by-word highlights.
+* **Stop clears the player and queue.** Stop cancels any in-progress track load and clears the current song, queue, and saved resume position.
+
 ## [0.1.3] - 2026-12-06
 
 ### Added

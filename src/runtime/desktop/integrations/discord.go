@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"wisewave-runtime/internal/discord"
+	"wisewave-runtime/internal/innertube"
 )
 
 var multiArtistPattern = regexp.MustCompile(`(?i)(?:,|\s+&\s+|\s+(?:feat\.?|ft\.?|featuring)\s+)`)
@@ -33,6 +34,9 @@ type DiscordState struct {
 	Duration    float64 `json:"duration"`
 	SeekVersion uint64  `json:"seek_version"`
 	Playing     bool    `json:"playing"`
+	Name        string  `json:"presence_name,omitempty"`
+	Album       string  `json:"album,omitempty"`
+	AlbumID     string  `json:"album_id,omitempty"`
 	ButtonLabel string  `json:"button_label,omitempty"`
 	ButtonURL   string  `json:"button_url,omitempty"`
 }
@@ -137,6 +141,11 @@ func (d *Discord) Update(state DiscordState) {
 		}
 	}
 
+	albumURL := ""
+	if state.Album != "" && innertube.ValidCatalogID(state.AlbumID, false) {
+		albumURL = innertube.BrowseURL(state.AlbumID)
+	}
+
 	d.session.Update(discord.State{
 		VideoID:     state.TrackID,
 		Title:       state.Title,
@@ -148,6 +157,9 @@ func (d *Discord) Update(state DiscordState) {
 		Duration:    time.Duration(state.Duration * float64(time.Second)),
 		SeekVersion: state.SeekVersion,
 		Playing:     state.Playing,
+		Name:        state.Name,
+		Album:       state.Album,
+		AlbumURL:    albumURL,
 	})
 }
 

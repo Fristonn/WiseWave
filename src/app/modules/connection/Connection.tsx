@@ -61,12 +61,14 @@ export function Connection({ music }: { music?: ReturnType<typeof useMusic> }) {
     }
   };
 
-  const handleStop = () => {
+  const handleStop = async () => {
     if (pendingAction || actionFeedback || !music?.stopPlayback) return;
     setPendingAction("stop");
     try {
-      music.stopPlayback();
-      showActionConfirmation("stop");
+      if (await music.stopPlayback()) {
+        setLocalState(null);
+        showActionConfirmation("stop");
+      }
     } finally {
       setPendingAction(null);
     }
@@ -150,7 +152,7 @@ export function Connection({ music }: { music?: ReturnType<typeof useMusic> }) {
         className={`connection-action disconnect ${pendingAction || actionFeedback ? "is-busy" : ""}`}
         type="button"
         disabled={(!music?.track && !music?.playing) || Boolean(pendingAction || actionFeedback)}
-        onClick={() => { handleStop(); }}
+        onClick={() => { void handleStop(); }}
       >
         <span className={`connection-action-content ${isStopActive ? isStopReturning ? "connection-action-return" : "connection-action-exit" : ""}`}>
           <Unplug size={16} />Stop playback

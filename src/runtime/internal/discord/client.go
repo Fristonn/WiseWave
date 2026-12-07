@@ -63,6 +63,9 @@ type State struct {
 	Duration    time.Duration
 	SeekVersion uint64
 	Playing     bool
+	Name        string
+	Album       string
+	AlbumURL    string
 }
 
 type Identity struct {
@@ -267,6 +270,9 @@ type activityKey struct {
 	ArtworkURL  string
 	Duration    time.Duration
 	SeekVersion uint64
+	Name        string
+	Album       string
+	AlbumURL    string
 }
 
 func keyFor(state State) activityKey {
@@ -274,6 +280,7 @@ func keyFor(state State) activityKey {
 		VideoID: state.VideoID, Title: state.Title, Artist: state.Artist,
 		SongURL: state.SongURL, ArtistURL: state.ArtistURL,
 		ArtworkURL: state.ArtworkURL, Duration: state.Duration.Truncate(time.Second), SeekVersion: state.SeekVersion,
+		Name: state.Name, Album: state.Album, AlbumURL: state.AlbumURL,
 	}
 }
 
@@ -296,6 +303,8 @@ type timestamps struct {
 
 type assets struct {
 	LargeImage string `json:"large_image,omitempty"`
+	LargeText  string `json:"large_text,omitempty"`
+	LargeURL   string `json:"large_url,omitempty"`
 }
 
 func makeActivity(state State, startedAt int64) *activity {
@@ -307,6 +316,14 @@ func makeActivity(state State, startedAt int64) *activity {
 		State:             truncate(state.Artist, 128),
 		StateURL:          state.ArtistURL,
 	}
+	if name := strings.TrimSpace(state.Name); name != "" && name != "WiseWave" {
+		a.Name = truncate(name, 128)
+		a.StatusDisplayType = 0
+	}
+	album := strings.TrimSpace(state.Album)
+	if strings.EqualFold(album, strings.TrimSpace(state.Title)) {
+		album = ""
+	}
 	if state.Position >= 0 {
 		a.Timestamps = &timestamps{Start: startedAt}
 		if state.Duration > 0 {
@@ -316,6 +333,10 @@ func makeActivity(state State, startedAt int64) *activity {
 	if artworkURL := validArtworkURL(state.ArtworkURL); artworkURL != "" {
 		a.Assets = &assets{
 			LargeImage: artworkURL,
+			LargeText:  truncate(album, 128),
+		}
+		if album != "" {
+			a.Assets.LargeURL = state.AlbumURL
 		}
 	}
 	return a

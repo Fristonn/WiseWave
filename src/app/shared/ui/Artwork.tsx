@@ -181,7 +181,7 @@ function warmArtwork() {
   }
 }
 
-export function Artwork({ src, size, className = "", lazy = false, rootMargin = "1200px 800px", onFail, allowNonSquare = false }: { src: string; size: number; className?: string; lazy?: boolean; rootMargin?: string; onFail?: () => void; placeholder?: "music" | "user" | ReactNode; allowNonSquare?: boolean }) {
+export function Artwork({ src, size, className = "", lazy = false, rootMargin = "1200px 800px", onFail, placeholder, allowNonSquare = false }: { src: string; size: number; className?: string; lazy?: boolean; rootMargin?: string; onFail?: () => void; placeholder?: "music" | "user" | ReactNode; allowNonSquare?: boolean }) {
   const density = Math.min(2, Math.max(1, window.devicePixelRatio * (Number.parseFloat(document.documentElement.style.zoom) || 1)));
   const requestedSize = Math.ceil(size * density);
   const url = useMemo(() => preferredArtworkURL(src, requestedSize), [src, requestedSize]);
@@ -232,7 +232,8 @@ export function Artwork({ src, size, className = "", lazy = false, rootMargin = 
   }, []);
 
   if ((!url || isFailed) && !cached) {
-    return <span className={`artwork ${className}`} data-loading="true" aria-hidden="true" />;
+    const fallback = placeholder === "music" || placeholder === "user" ? undefined : placeholder;
+    return <span className={`artwork ${className}`} data-loading={fallback ? undefined : true} aria-hidden="true">{fallback}</span>;
   }
 
   return <span ref={ref} className={`artwork ${className}`} data-loading={loading || undefined} aria-busy={loading}>

@@ -73,61 +73,70 @@ func islandArtworkAccent(source image.Image) ui.Color {
 		colors = append(colors, bucket)
 	}
 	clusters := islandPaletteClusters(colors)
-	var populations [8]float64
-	var representatives [8]islandPaletteColor
-	largest := float64(0)
-	for index, cluster := range clusters {
-		if cluster.weight == 0 || islandAccentLuminance(cluster.color()) < 0.05 {
+	var colorful, neutral islandPaletteColor
+	colorfulScore := float64(0)
+	for _, cluster := range clusters {
+		if cluster.weight == 0 || !cluster.isAccentCandidate() {
 			continue
 		}
+		var family islandPaletteColor
 		for _, neighbor := range clusters {
-			if neighbor.weight == 0 || islandAccentLuminance(neighbor.color()) < 0.05 || !islandPaletteSameFamily(cluster, neighbor) {
+			if neighbor.weight == 0 || !neighbor.isAccentCandidate() || !islandPaletteSameFamily(cluster, neighbor) {
 				continue
 			}
 			weight := neighbor.weight
-			populations[index] += weight
-			representatives[index].red += neighbor.red * weight
-			representatives[index].green += neighbor.green * weight
-			representatives[index].blue += neighbor.blue * weight
+			family.weight += weight
+			family.red += neighbor.red * weight
+			family.green += neighbor.green * weight
+			family.blue += neighbor.blue * weight
 		}
-		largest = max(largest, populations[index])
-	}
-	best, bestScore := -1, float64(-1)
-	for index, population := range populations {
-		if population < max(total*.02, largest*.75) || population == 0 {
-			continue
-		}
-		representative := &representatives[index]
-		representative.red /= population
-		representative.green /= population
-		representative.blue /= population
-		_, saturation, _ := rgbToHSL(representative.red, representative.green, representative.blue)
-		score := population * (1 + .2*saturation)
-		if score > bestScore {
-			best, bestScore = index, score
+		family.red /= family.weight
+		family.green /= family.weight
+		family.blue /= family.weight
+		if cluster.hasHue() {
+			score := family.weight * (1 + min(.6, cluster.chroma()*4))
+			if family.weight >= total*.06 && score > colorfulScore {
+				colorful, colorfulScore = family, score
+			}
+		} else if family.weight > neutral.weight {
+			neutral = family
 		}
 	}
-	if best < 0 {
-		return islandBrandAccent
+	if colorful.weight > 0 {
+		return polishIslandAccent(colorful.red, colorful.green, colorful.blue, true)
 	}
-	selected := representatives[best]
-	return polishIslandAccent(selected.red, selected.green, selected.blue)
+	if neutral.weight >= total*.02 {
+		return polishIslandAccent(neutral.red, neutral.green, neutral.blue, false)
+	}
+	return islandBrandAccent
 }
 
 func (entry islandPaletteColor) color() ui.Color {
 	return ui.RGB(uint8(math.Round(clampColor(entry.red))), uint8(math.Round(clampColor(entry.green))), uint8(math.Round(clampColor(entry.blue))))
 }
 
+func (entry islandPaletteColor) chroma() float64 {
+	return math.Hypot(entry.a, entry.b)
+}
+
+func (entry islandPaletteColor) hasHue() bool {
+	_, saturation, _ := rgbToHSL(entry.red, entry.green, entry.blue)
+	return entry.lightness >= .18 && entry.chroma() >= .033 && saturation >= .24
+}
+
+func (entry islandPaletteColor) isAccentCandidate() bool {
+	return entry.hasHue() || islandAccentLuminance(entry.color()) >= .05
+}
+
 func islandPaletteSameFamily(first, second islandPaletteColor) bool {
-	firstNeutral := first.a*first.a+first.b*first.b < .0016
-	secondNeutral := second.a*second.a+second.b*second.b < .0016
-	if firstNeutral != secondNeutral {
+	firstHue, secondHue := first.hasHue(), second.hasHue()
+	if firstHue != secondHue {
 		return false
 	}
-	if firstNeutral {
+	if !firstHue {
 		return math.Abs(first.lightness-second.lightness) < .12
 	}
-	return islandPaletteDistance(first, second, .16) < .0064
+	return first.a*second.a+first.b*second.b >= .87*first.chroma()*second.chroma()
 }
 
 func islandPaletteClusters(colors []islandPaletteColor) []islandPaletteColor {

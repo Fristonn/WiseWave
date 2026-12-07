@@ -97,6 +97,9 @@ export interface DiscordState {
   duration: number;
   seek_version: number;
   playing: boolean;
+  presence_name?: string;
+  album?: string;
+  album_id?: string;
   button_label?: string;
   button_url?: string;
 }

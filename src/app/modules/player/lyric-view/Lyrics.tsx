@@ -34,7 +34,7 @@ export function Lyrics({
   track?: Track | null;
   onSeek: (seconds: number) => void;
 }) {
-  const [settings, setSettings] = useState<{ lyrStyle?: string; lyr?: boolean; lyrSize?: string; lyrOffset?: string; art?: boolean }>(() => {
+  const [settings, setSettings] = useState<{ lyrStyle?: string; lyrSize?: string; lyrOffset?: string; art?: boolean }>(() => {
     try { return JSON.parse(localStorage.getItem("wisewave-settings") || "{}"); }
     catch { return {}; }
   });
@@ -70,18 +70,20 @@ export function Lyrics({
   }, [plain]);
   const lyricLines = useMemo(() => lines.filter((line) => !isEmbeddedCredit(line.text || "")), [lines]);
   const timed = useMemo(() => {
-    if (settings.lyr === false) return [];
     const tolerance = Math.max(3, durationSeconds * 0.02);
     if (durationSeconds > 0 && credit?.duration && Math.abs(credit.duration - durationSeconds) > tolerance) return [];
     const result = normalizeLyricLines(lyricLines, durationSeconds > 0 ? durationSeconds * 1000 : Infinity);
     return result.some((line) => line.text.trim() && ((line.startTimeMs ?? 0) > 0 || line.syllables?.some((unit) => unit.startTimeMs > 0))) ? result : [];
-  }, [lyricLines, settings.lyr, durationSeconds, credit?.duration]);
+  }, [lyricLines, durationSeconds, credit?.duration]);
   const normalized = useMemo<LyricLine[]>(() => {
     if (timed.length) return timed;
     const text = plainText ? plainText.split(/\r?\n/) : lyricLines.filter((line) => !line.is_background && !isLyricSectionLabel(line.text || "")).map((line) => line.text);
     return text.filter((line) => line?.trim()).map((text) => ({ text, startTimeMs: null }));
   }, [timed, lyricLines, plainText]);
-  const type = !timed.length ? "PLAIN" : timed.some((line) => line.syllables?.length) ? "SYLLABLE_SYNCED" : "LINE_SYNCED";
+  const hasWordTiming = timed.some((line) =>
+    line.syllables?.length || line.accompanimentLines?.some((background) => background.syllables?.length)
+  );
+  const type = !timed.length ? "PLAIN" : hasWordTiming ? "SYLLABLE_SYNCED" : "LINE_SYNCED";
 
   const handleSelect = useCallback(
     (positionMs: number) => {

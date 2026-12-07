@@ -3923,6 +3923,13 @@ html[data-motion="reduce"] :is(.library, .now-playing) {
   margin: auto;
 }
 
+.artwork-placeholder-wrap > .artwork-placeholder {
+  width: 28%;
+  height: 28%;
+  max-width: 36px;
+  max-height: 36px;
+}
+
 .mix-card > .artwork {
   width: 100%;
   height: 100%;
@@ -5504,7 +5511,7 @@ html[data-motion="reduce"] :is(.library, .now-playing) {
   color: #fff;
 }
 
-.settings-row-select .settings-dd {
+.settings-row-select > :is(.settings-dd, .settings-discord-name) {
   width: min(45%, 220px);
   min-width: 155px;
 }
@@ -5723,6 +5730,32 @@ html[data-motion="reduce"] :is(.library, .now-playing) {
   border-radius: 3px;
   cursor: pointer;
   transition: background-color 0.15s, border-color 0.15s;
+}
+
+.settings-discord-name {
+  display: grid;
+  gap: 6px;
+}
+
+.settings-discord-name > .settings-dd {
+  width: 100%;
+}
+
+.settings-discord-name-input {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid #ffffff14;
+  border-radius: 8px;
+  background: #ffffff06;
+  color: #fff;
+  font: inherit;
+}
+
+.settings-discord-name-input:focus-visible {
+  outline: 2px solid #aaa;
+  outline-offset: -2px;
 }
 
 .settings-sw {
@@ -6504,7 +6537,7 @@ html[data-motion="reduce"] :is(.library, .now-playing) {
   .settings-row-select {
     flex-wrap: wrap;
   }
-  .settings-row-select .settings-dd {
+  .settings-row-select > :is(.settings-dd, .settings-discord-name) {
     width: min(100%, 220px);
   }
   :root {

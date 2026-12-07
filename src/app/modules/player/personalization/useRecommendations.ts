@@ -36,18 +36,18 @@ export function useRecommendations({ history, liked, saved, popular, privateList
     return () => { window.clearTimeout(timer); };
   }, []);
 
-  const recentTop = useMemo(mostPlayedTracks, [revision]);
+  const recentTop = useMemo(() => privateListening ? noTracks : mostPlayedTracks(), [privateListening, revision]);
   const rediscovered = useMemo(() => privateListening ? noTracks : rediscoverTracks(), [privateListening, revision]);
   const seeds = useMemo(() => {
     if (privateListening) return noTracks;
     const eligible = (track: Track) => youtubeID.test(track.id) && eligibleTasteTrack(track);
     const favoriteSeeds = diversifyTracks(dailyOrder(uniqueRecommendations(liked).filter(eligible)), 5);
     const savedSeeds = diversifyTracks(dailyOrder(uniqueRecommendations(saved, liked).filter(eligible)), 3);
-    const listeningSeeds = diversifyTracks(uniqueRecommendations([...recentTop, ...history.slice(0, 8)]).filter(eligible), 5);
+    const listeningSeeds = diversifyTracks(uniqueRecommendations([...recentTop, ...history]).filter(eligible), 5);
     return diversifyTracks(uniqueRecommendations([
       ...listeningSeeds.slice(0, 2), ...favoriteSeeds, ...savedSeeds, ...listeningSeeds.slice(2), ...rediscovered.filter(eligible).slice(0, 2),
     ]), 12);
-  }, [history, recentTop, rediscovered, saved, liked, privateListening]);
+  }, [history, recentTop, rediscovered, saved, liked, privateListening, revision]);
   const ids = seeds.map((track) => track.id).join(",");
   const profile = tasteGeneration();
 
@@ -69,12 +69,13 @@ export function useRecommendations({ history, liked, saved, popular, privateList
             try {
               const tracks = await loadRelatedTracks(seed);
               if (!active || run !== generation.current) return;
+              if (!tracks.length) continue;
               found.set(seed, tracks);
               const cached = cachedRelations(seed);
               if (profile === tasteGeneration() && (!cached || Date.now() - cached.fetchedAt >= 7 * 86_400_000) && tracks !== cached?.tracks) {
                 cacheRelations(seed, tracks);
               }
-              if (found.size === 2 || found.size === 6) setRelations(new Map(found));
+              if (found.size === 1 || found.size === 6) setRelations(new Map(found));
             } catch {}
           }
         };
@@ -91,18 +92,18 @@ export function useRecommendations({ history, liked, saved, popular, privateList
       return { quickPicks: neutral.slice(0, 20), discover: neutral.slice(0, 24), mixSeeds: neutral.slice(0, 12) };
     }
     const related = (track: Track) => relations.get(track.id) ?? cachedRelations(track.id)?.tracks ?? noTracks;
-    const known = uniqueRecommendations([...liked, ...history, ...saved, ...rediscovered]);
+    const known = uniqueRecommendations([...liked, ...history, ...saved, ...recentTop, ...rediscovered]);
     const groups = seeds.map(related);
     const evidence = relatedEvidence(groups);
     const relatedTracks = groups.flatMap((tracks) => tracks.slice(0, 18));
-    const discoveryPool = uniqueRecommendations([...relatedTracks, ...popular], known).filter((track) => !hasListeningEvidence(track));
+    const discoveryPool = uniqueRecommendations([...relatedTracks, ...popular], known)
+      .filter((track) => !hasListeningEvidence(track));
     const discover = diversifyTracks(rankTaste(discoveryPool, liked, [], false, { saved, relevance: evidence, discovery: true }), 30);
     const pickPool = [...rediscovered.slice(0, 8), ...known, ...discover.slice(0, 20), ...popular];
     const quickPicks = diversifyTracks(rankTaste(pickPool, liked, recentTop, false, { saved, relevance: evidence }), 20, 2);
-    const mixPool = [...recentTop, ...known, ...popular];
-    const mixSeeds = diversifyTracks(rankTaste(mixPool, liked, [], false, { saved }), 48);
+    const mixSeeds = diversifyTracks(rankTaste([...known, ...popular], liked, [], false, { saved }), 48);
     return { quickPicks, discover, mixSeeds };
-  }, [seeds, relations, liked, history, saved, popular, rediscovered, recentTop, privateListening]);
+  }, [seeds, relations, liked, history, saved, popular, rediscovered, recentTop, privateListening, revision]);
 
   return { ...recommendations, rediscovered, loading };
 }

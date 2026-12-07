@@ -94,23 +94,19 @@ func hslToRGB(h, s, l float64) (float64, float64, float64) {
 		hueToChannel(p, q, hk-1.0/3.0) * 255
 }
 
-func relativeLuminance(r, g, b float64) float64 {
-	return (0.2126*r + 0.7152*g + 0.0722*b) / 255
-}
-
-func polishIslandAccent(r, g, b float64) ui.Color {
+func polishIslandAccent(r, g, b float64, colorful bool) ui.Color {
 	h, s, l := rgbToHSL(r, g, b)
-	if s < 0.14 {
-		return visibleIslandAccent(ui.RGB(uint8(math.Round(clampColor(r))), uint8(math.Round(clampColor(g))), uint8(math.Round(clampColor(b)))))
+	if colorful {
+		s = max(.60, s)
 	}
-	s = max(0.5, s)
-	l = min(0.64, l)
-	pr, pg, pb := hslToRGB(h, s, l)
-	for step := 0; step < 10 && relativeLuminance(pr, pg, pb) < 0.28 && l < 0.64; step++ {
-		l = min(0.64, l+0.035)
-		pr, pg, pb = hslToRGB(h, s, l)
+	for {
+		red, green, blue := hslToRGB(h, s, l)
+		accent := ui.RGB(uint8(math.Round(clampColor(red))), uint8(math.Round(clampColor(green))), uint8(math.Round(clampColor(blue))))
+		if islandAccentLuminance(accent) >= .20 || l >= .80 {
+			return accent
+		}
+		l = min(.80, l+.025)
 	}
-	return ui.RGB(uint8(math.Round(clampColor(pr))), uint8(math.Round(clampColor(pg))), uint8(math.Round(clampColor(pb))))
 }
 
 func clampColor(v float64) float64 {

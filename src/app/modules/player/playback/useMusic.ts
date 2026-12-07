@@ -3,6 +3,7 @@ import { Discord, MediaSession, Music, Playback, TrayControl, events, type Disco
 import { artworkURL } from "../../../shared/ui/Artwork";
 import { feedbackText } from "../../../shared/feedbackText";
 import { readEqualizer, type EqualizerSettings } from "./equalizerSettings";
+import { discordAlbum, discordAlbumID, discordLayout, discordName, lookupDiscordAlbum, normalizeAlbumText } from "./discordActivity";
 import { useRecommendations } from "../personalization/useRecommendations";
 import { PlaybackHistory } from "../personalization/playHistory";
 import { clearTaste, diversifyTracks, flushTaste, rankTaste, recommendationExcluded, setTastePrivate } from "../personalization/taste";
@@ -362,7 +363,11 @@ export function useMusic(liked: Track[], saved: Track[]) {
 
   useEffect(() => {
     if (!track || playbackSettings.resume === false) return;
-    const save = () => { try { localStorage.setItem("wisewave-current-position", String(positionRef.current)); } catch {} };
+    const version = playbackVersion.current;
+    const save = () => {
+      if (version !== playbackVersion.current) return;
+      try { localStorage.setItem("wisewave-current-position", String(positionRef.current)); } catch {}
+    };
     save();
     const timer = window.setInterval(save, 3000);
     window.addEventListener("pagehide", save);
@@ -389,10 +394,12 @@ export function useMusic(liked: Track[], saved: Track[]) {
       return;
     }
     let active = true;
+    const version = playbackVersion.current;
+    const isCurrent = () => active && version === playbackVersion.current;
     const startPosition = pendingStart.current?.track === track ? pendingStart.current.position : 0;
     void seekChain.current
       .then(() => {
-        if (!active) return;
+        if (!isCurrent()) return;
         if (startPosition) {
           if (pendingStart.current?.track === track) pendingStart.current = null;
           return Playback.playTrackAt(track, startPosition);
@@ -400,21 +407,21 @@ export function useMusic(liked: Track[], saved: Track[]) {
         return Playback.playTrack(track);
       })
       .then(() => {
-        if (active) {
+        if (isCurrent()) {
           setPlaying(true);
-          void Playback.state().then((state) => { if (active) setPlaybackState(state); }).catch(() => {});
+          void Playback.state().then((state) => { if (isCurrent()) setPlaybackState(state); }).catch(() => {});
           void Playback.volume(mutedRef.current ? 0 : volumeRef.current / 100);
         }
       })
       .catch((error: unknown) => {
-        if (active) {
+        if (isCurrent()) {
           trackLoadFailed.current = true;
           setPlaying(false);
           setError(error instanceof Error ? feedbackText(error.message) : "couldn't play this song");
         }
       })
       .finally(() => {
-        if (active) setTrackLoading(false);
+        if (isCurrent()) setTrackLoading(false);
       });
 
     return () => {
@@ -729,15 +736,51 @@ export function useMusic(liked: Track[], saved: Track[]) {
     }
   };
 
-  const stopPlayback = () => {
+  const stopPlayback = async () => {
     listening.finish("partial");
+    const version = ++playbackVersion.current;
     playbackControlVersion.current++;
     setSeekVersion(++seekVersionRef.current);
     seekPending.current = false;
-    void Playback.stop().catch(() => {});
+    pendingStart.current = null;
+    pendingRestore.current = null;
+    restorePreparation.current = null;
+    restoredTrack.current = null;
+    nextPending.current = null;
+    trackLoadFailed.current = false;
+    bufferStall.current = null;
+    previousStackRef.current = [];
+    forwardStackRef.current = [];
+    collectionSequence.current = false;
+    collectionTracks.current = [];
+    playbackListRef.current = [];
+    radioSequence.current = false;
+    radioSession.current = null;
+    radioBuffer.current = [];
+    radioSeen.current.clear();
+    upNextRef.current = [];
+    setUpNext([]);
+    setRadioPreview([]);
+    trackRef.current = null;
+    setTrack(null);
     setPlaying(false);
+    setTrackLoading(false);
+    setBuffering(false);
     setPosition(0);
-    setPlaybackState((current) => current ? { ...current, playing: false, position: 0, buffer_ahead: 0 } : null);
+    setDuration(0);
+    setPlaybackState(null);
+    setError("");
+    try {
+      localStorage.removeItem("wisewave-current-track");
+      localStorage.removeItem("wisewave-current-position");
+      localStorage.removeItem(collectionStateKey);
+    } catch {}
+    const stopped = Playback.stop().then(() => true, () => {
+      if (version === playbackVersion.current) setError("couldn't stop playback");
+      return false;
+    });
+    seekChain.current = Promise.all([seekChain.current, stopped]).then(() => {});
+    return stopped;
   };
 
 
@@ -894,6 +937,34 @@ export function useMusic(liked: Track[], saved: Track[]) {
   }, []);
 
   const effectiveDuration = Math.round(duration || track?.duration_seconds || parseDuration(track?.duration) || 0);
+  const presenceName = discordName(playbackSettings.discordName, playbackSettings.discordCustomName);
+  const presenceLayout = discordLayout(playbackSettings.discordLayout);
+  const nativeAlbumID = discordAlbumID(track?.album_id);
+  const knownAlbum = track?.album?.trim() || "";
+  const [lookupAlbum, setLookupAlbum] = useState<Track | null>(null);
+  const albumLookup = useRef<{ trackID: string; album: string; result: Promise<Track | null> } | null>(null);
+  const albumLookupID = discordEnabled && !privateListening && playing && presenceLayout === "Album Details" && track
+    && (!nativeAlbumID || !knownAlbum) && /^[A-Za-z0-9_-]{11}$/.test(track.id) ? track.id : "";
+
+  useEffect(() => {
+    if (!albumLookupID) return;
+    let active = true;
+    if (albumLookup.current?.trackID !== albumLookupID || albumLookup.current.album !== knownAlbum) {
+      const request = { trackID: albumLookupID, album: knownAlbum, result: lookupDiscordAlbum(albumLookupID, knownAlbum) };
+      albumLookup.current = request;
+    }
+    const request = albumLookup.current;
+    void request.result.then((result) => { if (active) setLookupAlbum(result); }).catch(() => {
+      if (albumLookup.current === request) albumLookup.current = null;
+    });
+    return () => { active = false; };
+  }, [albumLookupID, knownAlbum]);
+
+  const recoveredAlbum = lookupAlbum?.id === track?.id && lookupAlbum
+    && (!nativeAlbumID || nativeAlbumID === lookupAlbum.album_id)
+    && (!knownAlbum || normalizeAlbumText(knownAlbum) === normalizeAlbumText(lookupAlbum.album)) ? lookupAlbum : null;
+  const presenceAlbum = discordAlbum(presenceLayout, knownAlbum || recoveredAlbum?.album, track?.title);
+  const presenceAlbumID = presenceAlbum ? nativeAlbumID || recoveredAlbum?.album_id : undefined;
 
   useEffect(() => {
     const version = ++discordVersion.current;
@@ -940,8 +1011,11 @@ export function useMusic(liked: Track[], saved: Track[]) {
       duration: effectiveDuration,
       seek_version: seekVersionRef.current,
       playing,
+      presence_name: presenceName,
+      album: presenceAlbum,
+      album_id: presenceAlbumID,
     });
-  }, [discordEnabled, privateListening, track?.id, track?.album_art_url, playing, position, effectiveDuration, seekVersionRef.current]);
+  }, [discordEnabled, privateListening, track?.id, track?.title, track?.artist, track?.artist_id, track?.album_art_url, playing, position, effectiveDuration, seekVersionRef.current, presenceName, presenceAlbum, presenceAlbumID]);
 
   useEffect(() => {
     const handleBeforeUnload = () => { void Discord.close().catch(() => {}); };
@@ -1004,5 +1078,5 @@ export function useMusic(liked: Track[], saved: Track[]) {
       }).catch(() => {});
     }
   }), []);
-  return { seek, seekVersion, changeVolume, track, trackLoading, buffering, history, clearHistory, popular, forYou, recommendations, preserveForYou, togglePreserveForYou, queue, upNext, mixTracks, playMixTrack, playing, position, duration, volume, muted, repeat, repeatMode, cycleRepeat, autoplay, error, lyrics, plainLyrics, lyricsCredit, lyricsLoading, lyricsPlaying, playbackState, discordEnabled, toggleDiscord, privateListening, togglePrivateListening, resetAudioEngine, stopPlayback, play, playQueued, previous, next, shuffle, toggle, toggleMute, setQueue, setError, setPlaying, setPosition, setDuration, setVolume, setRepeat, setAutoplay };
+  return { seek, seekVersion, changeVolume, track, trackLoading, buffering, history, clearHistory, popular, forYou, recommendations, preserveForYou, togglePreserveForYou, queue, upNext, mixTracks, playMixTrack, playing, position, duration, volume, muted, repeat, repeatMode, cycleRepeat, autoplay, error, lyrics, plainLyrics, lyricsCredit, lyricsLoading, lyricsPlaying, playbackState, discordEnabled, discordAlbumName: presenceAlbum, toggleDiscord, privateListening, togglePrivateListening, resetAudioEngine, stopPlayback, play, playQueued, previous, next, shuffle, toggle, toggleMute, setQueue, setError, setPlaying, setPosition, setDuration, setVolume, setRepeat, setAutoplay };
 }

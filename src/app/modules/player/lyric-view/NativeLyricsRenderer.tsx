@@ -73,29 +73,31 @@ function loadRenderer() {
 }
 
 function buildSyllables(line: LyricLine, end: number, wordSynced: boolean): RendererSyllable[] {
-  if (!wordSynced || !line.syllables?.length || !line.text.trim() || line.text.trim() === "♪") {
-    return [
-      {
-        text: line.text.trim() ? line.text : "♪",
-        timestamp: line.startTimeMs ?? 0,
-        endtime: end,
-        part: false,
-        lineSynced: true,
-      },
-    ];
+  const text = line.text.trim();
+  if (wordSynced && line.syllables?.length && text && text !== "♪") {
+    const units = createLyricWords(line).flatMap((word) => word.units);
+    const unitText = units.map((unit) => unit.text).join("");
+    const comparable = /[\p{P}\s]/gu;
+    if (units.length && (line.accompanimentLines?.length || unitText.replace(comparable, "") === text.replace(comparable, ""))) {
+      return units.map((unit) => ({
+        text: unit.text,
+        timestamp: unit.start,
+        endtime: unit.end,
+        part: !/\s$/u.test(unit.text),
+        lineSynced: false,
+      }));
+    }
   }
-  return createLyricWords(line)
-    .flatMap((word) => word.units)
-    .map((unit) => ({
-      text: unit.text,
-      timestamp: unit.start,
-      endtime: unit.end,
-      part: !/\s$/u.test(unit.text),
-      lineSynced: false,
-    }));
+  return [{
+    text: text ? line.text : "♪",
+    timestamp: line.startTimeMs ?? 0,
+    endtime: end,
+    part: false,
+    lineSynced: true,
+  }];
 }
 
-function buildLines(lines: LyricLine[], wordSynced: boolean, duration: number): RendererLine[] {
+function normalizeRendererLines(lines: LyricLine[], duration: number): LyricLine[] {
   const normalized: LyricLine[] = [];
   for (const [index, line] of lines.entries()) {
     if (line.text.trim()) {
@@ -114,29 +116,43 @@ function buildLines(lines: LyricLine[], wordSynced: boolean, duration: number): 
       ];
     } else normalized.push(empty);
   }
-  return normalized.map((line, index) => {
+  return normalized;
+}
+
+function buildLines(lines: LyricLine[], wordSynced: boolean, duration: number): RendererLine[] {
+  return lines.map((line, index) => {
     const end =
       line.endTimeMs ??
       line.syllables?.[line.syllables.length - 1]?.endTimeMs ??
-      normalized[index + 1]?.startTimeMs ??
+      lines[index + 1]?.startTimeMs ??
       duration;
-    const backgroundText = (line.accompanimentLines ?? []).flatMap((background) =>
-      buildSyllables(
+    const backgroundText: RendererSyllable[] = [];
+    const phrases = [...(line.accompanimentLines ?? [])].sort((a, b) => (a.startTimeMs ?? 0) - (b.startTimeMs ?? 0));
+    for (const background of phrases) {
+      const syllables = buildSyllables(
         background,
         background.endTimeMs ??
           background.syllables?.[background.syllables.length - 1]?.endTimeMs ??
           end,
         wordSynced
-      )
-    );
+      );
+      const previous = backgroundText.at(-1);
+      const first = syllables[0];
+      if (previous && first && !/\s$/u.test(previous.text) && !/^\s/u.test(first.text)) {
+        previous.text += " ";
+        previous.part = false;
+      }
+      backgroundText.push(...syllables);
+    }
+    const text = buildSyllables(line, end, wordSynced);
     return {
-      text: buildSyllables(line, end, wordSynced),
+      text,
       background: backgroundText.length > 0,
       backgroundText,
       oppositeTurn: false,
       timestamp: line.startTimeMs ?? 0,
       endtime: end,
-      isWordSynced: wordSynced && Boolean(line.syllables?.length),
+      isWordSynced: !text[0].lineSynced,
       followedBySectionCue: line.followedBySectionCue,
     };
   });
@@ -183,12 +199,13 @@ export default function NativeLyricsRenderer({
     let wasAdvancing: boolean | undefined;
     let element: LyricsElement | undefined;
     let focusIndex = "";
+    const rendererLines = normalizeRendererLines(displayedLines, track.duration);
 
     const updateFocus = () => {
       if (!focus || !element?.shadowRoot) return;
       const time = clock.read();
       const gap = element.findInstrumentalGapAt(time);
-      const index = findActiveLyricIndex(displayedLines, time, undefined, false);
+      const index = findActiveLyricIndex(rendererLines, time, undefined, false);
       const position = gap ? `gap:${gap.insertBeforeIndex}` : `line:${index}`;
       if (position === focusIndex) return;
       const rows = element.shadowRoot.querySelectorAll<HTMLElement>(".lyrics-line:not(.lyrics-gap):not(.lyrics-footer)");
@@ -282,7 +299,7 @@ export default function NativeLyricsRenderer({
           autoScroll: true,
           interpolate: true,
           isLoading: false,
-          lyrics: buildLines(displayedLines, wordSynced, track.duration),
+          lyrics: buildLines(rendererLines, wordSynced, track.duration),
           currentTime: clock.isReady() ? clock.read() : 0,
         } satisfies RendererState);
 

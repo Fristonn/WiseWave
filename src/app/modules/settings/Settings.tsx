@@ -25,6 +25,7 @@ import goM4ALicense from "../../../../resources/licenses/go-m4a-license.txt?raw"
 import simdLicense from "../../../../resources/licenses/simd-license.txt?raw";
 import { LYRIC_SOURCES } from "../player/lyric-view/LyricCredit";
 import { ProgressStylePreview } from "../player/playback/ProgressStylePreview";
+import { discordAlbum, discordLayout, discordLayouts, discordName, discordNamePreset, discordNames } from "../player/playback/discordActivity";
 import { PROGRESS_STYLES, readProgressStyle, type ProgressStyle } from "../player/playback/progressStyle";
 import { readZoom, setZoom, ZOOM_LEVELS } from "../../shared/zoom";
 import { Equalizer } from "./Equalizer";
@@ -74,6 +75,7 @@ export interface SettingsProps {
   onClose: () => void;
   onClearHistory: () => Promise<boolean>;
   discordEnabled: boolean;
+  discordAlbumName: string;
   onDiscordEnabled: (value: boolean) => void;
   privateListening?: boolean;
   autoplay: boolean;
@@ -101,11 +103,13 @@ const DEFAULT_SETTINGS = {
   resume: true,
   watch: true,
   minlen: 30,
-  lyr: true,
   lyrStyle: "Default",
   lyrSize: "Medium",
   lyrOffset: "0 ms",
   dc: true,
+  discordName: "WiseWave",
+  discordCustomName: "",
+  discordLayout: "Minimal",
   jr: true,
   jrprompt: "After each session",
   jrmood: true,
@@ -213,7 +217,6 @@ const SETTINGS_SECTIONS: Record<string, SettingSectionDef> = {
       {
         h: "Display",
         r: [
-          { k: "lyr", l: "Synced lyrics", d: "Follow each line with the music.", t: "tog" },
           {
             k: "art",
             l: "Dynamic lyrics background",
@@ -258,6 +261,8 @@ const SETTINGS_SECTIONS: Record<string, SettingSectionDef> = {
         h: "Presence",
         r: [
           { k: "dc", l: "Show on Discord", d: "Display your current music activity in your Discord status.", t: "tog" },
+          { k: "discordName", l: "Listening to", d: "Choose a name or enter your own.", t: "dd", o: discordNames },
+          { k: "discordLayout", l: "Card layout", d: "Choose what appears on your Discord activity card.", t: "dd", o: discordLayouts },
         ],
       },
     ],
@@ -325,6 +330,7 @@ export function Settings({
   onClose,
   onClearHistory,
   discordEnabled,
+  discordAlbumName,
   onDiscordEnabled,
   privateListening = false,
   autoplay,
@@ -679,14 +685,44 @@ export function Settings({
           label: option === "Focus" ? "Line Focus" : "Word Flow",
           description: option === "Focus" ? "The current line stands out." : "Words light up as they’re sung.",
         } : { value: option, label: option });
-        const value = String(val);
+        const value = key === "discordName" ? discordNamePreset(val) : key === "discordLayout" ? discordLayout(val) : String(val);
         const displayValue = startup && val === null ? "checking?"
           : startup && val === "Unavailable" ? "unavailable"
           : options.find((option) => option.value === value)?.label ?? value;
-        return <SettingsDropdown label={r.l} value={value} displayValue={displayValue} options={options}
+        const dropdown = <SettingsDropdown label={r.l} value={value} displayValue={displayValue} options={options}
           open={openDropdown === key} busy={busy} disabled={busy || (startup && startupMode === "Unavailable")}
           onOpenChange={(open) => setOpenDropdown((current) => open ? key : current === key ? null : current)}
           onSelect={(option) => updateSetting(key, option as SettingsState[typeof key])} />;
+        if (key !== "discordName") return dropdown;
+        const savedName = typeof st.discordCustomName === "string" ? st.discordCustomName : "";
+        return <div className="settings-discord-name">
+          {dropdown}
+          {value === "Custom" && <input
+            className="settings-discord-name-input"
+            type="text"
+            aria-label="Custom Listening to text"
+            placeholder="WiseWave"
+            defaultValue={savedName}
+            maxLength={128}
+            onBlur={(event) => {
+              const name = event.currentTarget.value.trim();
+              event.currentTarget.value = name;
+              if (name !== savedName) updateSetting("discordCustomName", name);
+            }}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Enter") {
+                event.preventDefault();
+                event.currentTarget.blur();
+              }
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                event.currentTarget.value = savedName;
+                event.currentTarget.blur();
+              }
+            }}
+          />}
+        </div>;
       }
 
       case "time":
@@ -777,14 +813,16 @@ export function Settings({
 
   const discordPreviewData = useMemo(() => {
     const cover = track?.album_art_url ? preferredArtworkURL(track.album_art_url, 152) : "";
+    const album = discordAlbum(st.discordLayout, track?.album?.trim() || discordAlbumName, track?.title);
     return {
       titleText: track?.title || "nothing playing",
-      artistText: track?.artist || null,
+      artistText: track?.artist,
+      album,
       artworkSrc: cover || (track ? "wisewave_logo" : ""),
       currentTimeText: track ? formatTime(currentPosition) : "--:--",
       totalTimeText: track ? formatTime(currentDuration) : "--:--",
     };
-  }, [track, currentPosition, currentDuration]);
+  }, [track, currentPosition, currentDuration, st.discordLayout, discordAlbumName]);
 
   const progressPercent = track && currentDuration > 0
     ? Math.min(100, Math.max(0, (currentPosition / currentDuration) * 100))
@@ -902,19 +940,20 @@ export function Settings({
                     <div className="discord-account-copy"><MarqueeText className="discord-profile-display-name">{discordProfile.global_name || discordProfile.username}</MarqueeText><MarqueeText className="discord-profile-username">@{discordProfile.username}</MarqueeText></div>
                   </div>
                   <div className={`discord-activity ${!st.dc ? "dim" : ""}`}>
-                    <div className="discord-label">Listening to WiseWave</div>
+                    <div className="discord-label">Listening to {discordName(st.discordName, st.discordCustomName)}</div>
                     <div className="discord-body">
                       {discordPreviewData.artworkSrc && discordPreviewData.artworkSrc !== "wisewave_logo" ? (
                         <img
                           className="discord-art"
                           src={discordPreviewData.artworkSrc}
                           alt=""
+                          title={discordPreviewData.album || undefined}
                           decoding="sync"
                           fetchPriority="high"
                           referrerPolicy="no-referrer"
                         />
                       ) : discordPreviewData.artworkSrc === "wisewave_logo" ? (
-                        <img className="discord-art" src={appIcon} alt="" decoding="sync" fetchPriority="high" />
+                        <img className="discord-art" src={appIcon} alt="" title={discordPreviewData.album || undefined} decoding="sync" fetchPriority="high" />
                       ) : (
                         <div className="discord-placeholder">
                           <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
@@ -929,6 +968,7 @@ export function Settings({
                         {discordPreviewData.artistText && (
                           <div className="discord-artist">{discordPreviewData.artistText}</div>
                         )}
+                        {discordPreviewData.album && <div className="discord-artist">{discordPreviewData.album}</div>}
                         {track && (
                           <div className="discord-progress">
                             <span>{discordPreviewData.currentTimeText}</span>

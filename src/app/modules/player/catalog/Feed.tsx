@@ -4,7 +4,7 @@ import { recommendationExcluded } from "../personalization/taste";
 import { ExplicitBadge } from "../shared/ExplicitBadge";
 import { Classic } from "../../../shared/ui/Classic";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
-import { ArrowLeft, ChevronLeft, ChevronRight, Clock3, Compass, History, ListPlus, MoreVertical, Play, Radio, Search, Shuffle } from "lucide-react";
+import { ArrowLeft, ChevronLeft, ChevronRight, Clock3, Compass, History, ListPlus, MoreVertical, Music2, Play, Radio, Search, Shuffle } from "lucide-react";
 import { Playback, type Track } from "../../../mygo";
 import { SearchResults } from "../search/SearchResults";
 import { Artwork, artworkURL, hasArtworkURL, preloadArtworkSource } from "../../../shared/ui/Artwork";
@@ -18,6 +18,8 @@ import { extractArtworkTheme, useArtworkTheme } from "../shared/artworkColor";
 import { trackDurationLabel } from "../shared/trackDuration";
 import { useSongMenu } from "../shared/SongMenu";
 import { PlayerAlert } from "../shared/PlayerAlert";
+
+const missingCover = <span className="artwork-placeholder-wrap"><Music2 className="artwork-placeholder" /></span>;
 
 const MORNING_GREETINGS = [
   "Hey, good morning.",
@@ -73,7 +75,7 @@ function Rows({
   onLike,
   onAdd,
   extra,
-  onRemoveTrack,
+  showWithoutArtwork,
   edgeFade,
   playing = false,
 }: {
@@ -89,19 +91,17 @@ function Rows({
   queue: Track[];
   rowRef?: RefObject<HTMLDivElement | null>;
   extra?: ReactNode;
-  onRemoveTrack?: (id: string) => void;
+  showWithoutArtwork?: boolean;
   edgeFade?: boolean;
   playing?: boolean;
 }) {
   const openSongMenu = useSongMenu();
   const [failedIds, setFailedIds] = useState<Set<string>>(() => new Set());
   const [fade, setFade] = useState({ left: false, right: false });
-  const handleFail = useCallback((trackId: string) => {
-    setFailedIds((prev) => new Set(prev).add(trackId));
-    onRemoveTrack?.(trackId);
-  }, [onRemoveTrack]);
+  const handleFail = useCallback((trackId: string) => setFailedIds((prev) => new Set(prev).add(trackId)), []);
 
   useEffect(() => {
+    if (showWithoutArtwork) return;
     const onFailed = (event: Event) => {
       const detail = (event as CustomEvent).detail;
       const bad = tracks.find((t) => t.album_art_url === detail?.src || artworkURL(t.album_art_url) === detail?.url || artworkURL(t.album_art_url, 288) === detail?.url);
@@ -111,9 +111,9 @@ function Rows({
     };
     window.addEventListener("wisewave-artwork-failed", onFailed);
     return () => window.removeEventListener("wisewave-artwork-failed", onFailed);
-  }, [tracks, handleFail]);
+  }, [tracks, handleFail, showWithoutArtwork]);
 
-  const validTracks = tracks.filter((track) => track && track.id && hasArtworkURL(track.album_art_url) && !failedIds.has(track.id));
+  const validTracks = tracks.filter((track) => track?.id && (showWithoutArtwork || (hasArtworkURL(track.album_art_url) && !failedIds.has(track.id))));
 
   useEffect(() => {
     if (!edgeFade) {
@@ -152,7 +152,8 @@ function Rows({
               src={track.album_art_url}
               size={144}
               lazy
-              onFail={() => handleFail(track.id)}
+              placeholder={showWithoutArtwork ? missingCover : undefined}
+              onFail={showWithoutArtwork ? undefined : () => handleFail(track.id)}
             />
             <PlayingSpectrum active={current?.id === track.id} playing={playing} size={32} placement="corner" />
             <Tooltip className="card-queue" label={current ? "Add to queue" : "Play now"}>
@@ -211,11 +212,9 @@ function QuickPicks({
   const openSongMenu = useSongMenu();
   const rowRef = useRef<HTMLDivElement>(null);
   const [available, setAvailable] = useState({ left: false, right: false });
-  const [failedIds, setFailedIds] = useState<Set<string>>(() => new Set());
   const tracksPerColumn = 3;
-  const tracksWithArtwork = tracks.filter((track) => track?.id && hasArtworkURL(track.album_art_url) && !failedIds.has(track.id));
-  const completeCount = tracksWithArtwork.length - tracksWithArtwork.length % tracksPerColumn;
-  const visibleTracks = completeCount ? tracksWithArtwork.slice(0, completeCount) : tracksWithArtwork;
+  const completeCount = tracks.length - tracks.length % tracksPerColumn;
+  const visibleTracks = completeCount ? tracks.slice(0, completeCount) : tracks;
   const columns = chunkTracks(visibleTracks, tracksPerColumn);
 
   useEffect(() => {
@@ -270,7 +269,7 @@ function QuickPicks({
                   onContextMenu={(event) => openSongMenu(event, track)}
                 >
                   <span className="quick-pick-art-wrap">
-                    <Artwork className="quick-pick-art" src={track.album_art_url} size={56} lazy onFail={() => setFailedIds((prev) => new Set(prev).add(track.id))} />
+                    <Artwork className="quick-pick-art" src={track.album_art_url} size={56} lazy placeholder={missingCover} />
                     <PlayingSpectrum active={current?.id === track.id} playing={playing} size={28} />
                     <span className="quick-pick-play-overlay" aria-hidden="true">
                       <Play size={16} fill="currentColor" />
@@ -319,7 +318,7 @@ function QuickPicks({
         <div className="feed-empty">
           <Radio size={28} />
           <strong>no recommendations yet</strong>
-          <span>Listen to or like songs to shape your feed.</span>
+          <span>liked and saved songs help shape your feed</span>
         </div>
       )}
     </section>
@@ -395,14 +394,13 @@ function FeedContent({ history, popular, forYou, recommendations, privateListeni
     const seen = new Set<string>();
     return recommendations.mixSeeds.filter((track) => {
       const artist = track.artist.trim().toLowerCase();
-      if (!hasArtworkURL(track.album_art_url) || seen.has(artist)) return false;
+      if (artist && seen.has(artist)) return false;
       seen.add(artist);
       return true;
     }).slice(0, 16);
   }, [recommendations.mixSeeds]);
-  const [failedMixIds, setFailedMixIds] = useState<Set<string>>(() => new Set());
   const mixArtworkUrls = mixes.map((track) => artworkURL(track.album_art_url, 256)).filter(Boolean).join("\n");
-  const mixPreloads = privateListening || searchQuery || mix ? "" : mixes.filter((track) => !failedMixIds.has(track.id) && /^[A-Za-z0-9_-]{11}$/.test(track.id)).slice(0, 3).map((track) => track.id).join(",");
+  const mixPreloads = privateListening || searchQuery || mix ? "" : mixes.filter((track) => /^[A-Za-z0-9_-]{11}$/.test(track.id)).slice(0, 3).map((track) => track.id).join(",");
   const mixIntent = useRef(0);
 
   useEffect(() => {
@@ -441,24 +439,8 @@ function FeedContent({ history, popular, forYou, recommendations, privateListeni
     return () => { active = false; window.clearTimeout(timer); };
   }, [mixArtworkUrls]);
 
-  useEffect(() => {
-    const onFailed = (event: Event) => {
-      const detail = (event as CustomEvent).detail;
-      const bad = mixes.find((t) => t.album_art_url === detail?.src || artworkURL(t.album_art_url) === detail?.url || artworkURL(t.album_art_url, 560) === detail?.url);
-      if (bad) {
-        setFailedMixIds((prev) => new Set(prev).add(bad.id));
-      }
-    };
-    window.addEventListener("wisewave-artwork-failed", onFailed);
-    return () => window.removeEventListener("wisewave-artwork-failed", onFailed);
-  }, [mixes]);
-
-
-  const [missingArt, setMissingArt] = useState<Set<string>>(() => new Set());
-  const discoverTracks = useMemo(() => recommendations.discover.filter((track) =>
-    !missingArt.has(track.id) && hasArtworkURL(track.album_art_url)), [recommendations.discover, missingArt]);
+  const discoverTracks = recommendations.discover;
   const discoverLoading = recommendations.loading;
-  const removeDiscoverTrack = useCallback((id: string) => setMissingArt((previous) => new Set([...previous, id])), []);
 
   if (searchQuery) return <SearchResults query={searchQuery} params={searchParams} onCategory={onSearchCategory} current={current} playing={playing} onPlay={onPlay} onArtist={onArtist} onAlbum={onAlbum || (() => {})} onPlaylist={onPlaylist || (() => {})} />;
   if (mix) return <DailyMix key={`${mix.id}:${privateListening}`} track={mix} liked={liked} fallback={privateListening ? popular : forYou} privateListening={privateListening} onBack={onBack} onPlay={onPlay} onArtist={onArtist} current={current} playing={playing} />;
@@ -481,8 +463,7 @@ function FeedContent({ history, popular, forYou, recommendations, privateListeni
           type="button"
           disabled={!discoverTracks.length}
           onClick={() => {
-            const playable = discoverTracks.filter((track) => track?.id && hasArtworkURL(track.album_art_url));
-            if (playable[0]) onPlay(playable[0], playable, { collection: true });
+            if (discoverTracks[0]) onPlay(discoverTracks[0], discoverTracks, { collection: true });
           }}
         >
           <Play size={16} fill="currentColor" />
@@ -493,13 +474,12 @@ function FeedContent({ history, popular, forYou, recommendations, privateListeni
         discoverLoading ? (
           <div className="feed-empty" role="status">
             <Classic />
-            <strong>Finding music to discover…</strong>
+            <strong>finding music to discover…</strong>
           </div>
         ) : (
           <div className="feed-empty">
             <Compass size={28} />
             <strong>nothing to discover yet</strong>
-            <span>play a few songs to get started</span>
           </div>
         )
       }
@@ -517,7 +497,7 @@ function FeedContent({ history, popular, forYou, recommendations, privateListeni
           tracks={discoverTracks}
           onPlay={onPlay}
           rowRef={ref}
-          onRemoveTrack={removeDiscoverTrack}
+          showWithoutArtwork
           edgeFade
           playing={playing}
           extra={
@@ -545,16 +525,15 @@ function FeedContent({ history, popular, forYou, recommendations, privateListeni
     {recommendations.rediscovered.length > 0 && <FeedSection title="Forgotten Favorites" description="Songs worth coming back to" count={recommendations.rediscovered.length} empty={null}>
       {(ref) => <Rows liked={liked} playlists={playlists} onLike={onLike} onAdd={onAdd} onArtist={onArtist} onQueue={onQueue} current={current} queue={queue} tracks={recommendations.rediscovered} onPlay={onPlay} rowRef={ref} playing={playing} />}
     </FeedSection>}
-    <FeedSection title="Daily Mix" description="A fresh mix of your favorites" count={mixes.length} empty={<div className="feed-empty"><Radio size={28} /><strong>no mixes yet</strong><span>listen to a few songs to get your daily mix</span></div>}>{(ref) => {
-      const visibleMixes = mixes.filter((track) => hasArtworkURL(track.album_art_url) && !failedMixIds.has(track.id));
-      const pages = chunkTracks(visibleMixes, 8);
+    <FeedSection title="Daily Mix" description="A fresh mix of your favorites" count={mixes.length} empty={<div className="feed-empty"><Radio size={28} /><strong>no mixes yet</strong><span>liked and saved songs help shape your mixes</span></div>}>{(ref) => {
+      const pages = chunkTracks(mixes, 8);
       return (
         <div className="daily-mix-row" ref={ref}>
           {pages.map((page, pageIndex) => (
             <div className="daily-mix-grid" key={`daily-mix-page-${pageIndex}`}>
               {page.map((track, index) => (
                 <button className="mix-card" key={track.id} type="button" onClick={() => onMix(track)} onPointerEnter={() => preloadOnIntent(track)} onPointerLeave={() => window.clearTimeout(mixIntent.current)} onFocus={() => preloadOnIntent(track)} onBlur={() => window.clearTimeout(mixIntent.current)}>
-                  <Artwork src={track.album_art_url} size={280} lazy onFail={() => setFailedMixIds((prev) => new Set(prev).add(track.id))} />
+                  <Artwork src={track.album_art_url} size={280} lazy placeholder={missingCover} />
                   <span>Daily Mix {pageIndex * 8 + index + 1}</span>
                 </button>
               ))}
