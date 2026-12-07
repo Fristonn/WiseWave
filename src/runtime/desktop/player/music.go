@@ -430,7 +430,7 @@ func (handler Audio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp, err := doStream(stream.URL)
-	if err != nil || cache.StreamURLRejected(resp.StatusCode) {
+	if err != nil || (resp != nil && cache.StreamURLRejected(resp.StatusCode)) {
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
@@ -439,9 +439,6 @@ func (handler Audio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			http.Error(w, "Audio unavailable", http.StatusBadGateway)
 			return
-		}
-		if cache.StreamURLRejected(resp.StatusCode) {
-			m.streams.Invalidate(id)
 		}
 		m.streams.Put(id, *resolved)
 		stream = resolved
@@ -454,6 +451,9 @@ func (handler Audio) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			http.Error(w, "Audio unavailable", http.StatusBadGateway)
 			return
+		}
+		if cache.StreamURLRejected(resp.StatusCode) {
+			m.streams.Invalidate(id)
 		}
 	}
 	body := innertube.WrapIfSABR(resp)

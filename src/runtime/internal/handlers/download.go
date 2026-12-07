@@ -71,7 +71,7 @@ func (h *DownloadHandler) HandleListOffline(c *fiber.Ctx) error {
 }
 
 func (h *DownloadHandler) HandleDownloadAudio(c *fiber.Ctx) error {
-	trackID := c.Params("id")
+	trackID := requestTrackID(c)
 	if strings.TrimSpace(trackID) == "" {
 		return err.Respond(c, fmt.Errorf("track id required"), fiber.StatusBadRequest)
 	}
@@ -87,7 +87,7 @@ func (h *DownloadHandler) HandleDownloadAudio(c *fiber.Ctx) error {
 }
 
 func (h *DownloadHandler) HandleDownloadLyrics(c *fiber.Ctx) error {
-	trackID := c.Params("id")
+	trackID := requestTrackID(c)
 	if strings.TrimSpace(trackID) == "" {
 		return err.Respond(c, fmt.Errorf("track id required"), fiber.StatusBadRequest)
 	}
@@ -104,7 +104,7 @@ func (h *DownloadHandler) HandleDownloadLyrics(c *fiber.Ctx) error {
 }
 
 func (h *DownloadHandler) HandleDownloadBundle(c *fiber.Ctx) error {
-	trackID := c.Params("id")
+	trackID := requestTrackID(c)
 	if strings.TrimSpace(trackID) == "" {
 		return err.Respond(c, fmt.Errorf("track id required"), fiber.StatusBadRequest)
 	}

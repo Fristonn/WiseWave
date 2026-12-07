@@ -4,19 +4,22 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+
 	"wisewave-runtime/internal/models"
 )
 
 type Catalog struct {
-	mu       sync.RWMutex
-	mediaDir string
-	baseURL  string
-	tracks   map[string]models.Track
-	albums   map[string]models.Album
+	mu             sync.RWMutex
+	mediaDir       string
+	baseURL        string
+	tracks         map[string]models.Track
+	offlineAliases map[string]models.Track
+	albums         map[string]models.Album
 }
 
 func NewCatalog(mediaDir string, baseURL string) *Catalog {
@@ -39,6 +42,7 @@ func (c *Catalog) Rescan() int {
 	}
 
 	c.tracks = make(map[string]models.Track)
+	c.offlineAliases = make(map[string]models.Track)
 	c.albums = make(map[string]models.Album)
 
 	supportedExts := map[string]bool{
@@ -55,22 +59,34 @@ func (c *Catalog) Rescan() int {
 			return nil
 		}
 
+		relPath, _ := filepath.Rel(c.mediaDir, path)
+		offline := strings.HasPrefix(relPath, "offline"+string(filepath.Separator))
 		ext := strings.ToLower(filepath.Ext(path))
-		if !supportedExts[ext] {
+		if (!supportedExts[ext] && !(offline && (ext == ".webm" || ext == ".opus"))) ||
+			(offline && strings.HasPrefix(info.Name(), ".tmp_")) {
 			return nil
 		}
 
-		relPath, _ := filepath.Rel(c.mediaDir, path)
 		hasher := sha1.New()
 		hasher.Write([]byte(relPath))
-		trackID := hex.EncodeToString(hasher.Sum(nil))[:12]
+		pathID := hex.EncodeToString(hasher.Sum(nil))[:12]
+		trackID := pathID
 
 		fileNameWithoutExt := strings.TrimSuffix(info.Name(), filepath.Ext(info.Name()))
 		title := fileNameWithoutExt
 		artist := "Unknown Artist"
 		album := "Local Library"
+		var metadata models.Track
 
-		if parts := strings.SplitN(fileNameWithoutExt, " - ", 2); len(parts) == 2 {
+		if offline {
+			if id, stem := OfflineFileIdentity(title); isOfflineProviderTrackID(id) {
+				trackID, title = id, stem
+			}
+			if saved, ok := ReadOfflineTrackMetadata(path); ok && isOfflineProviderTrackID(saved.ID) {
+				trackID, metadata = saved.ID, saved
+			}
+		}
+		if parts := strings.SplitN(title, " - ", 2); len(parts) == 2 {
 			artist = strings.TrimSpace(parts[0])
 			title = strings.TrimSpace(parts[1])
 		}
@@ -80,7 +96,7 @@ func (c *Catalog) Rescan() int {
 			album = filepath.Base(dir)
 		}
 
-		streamURL := fmt.Sprintf("%s/api/v1/stream/%s", c.baseURL, trackID)
+		streamURL := fmt.Sprintf("%s/api/v1/stream/%s", c.baseURL, url.PathEscape(trackID))
 
 		track := models.Track{
 			ID:              trackID,
@@ -94,20 +110,32 @@ func (c *Catalog) Rescan() int {
 			FilePath:        path,
 			IsFavorite:      false,
 		}
+		if metadata.ID != "" {
+			track = metadata
+			track.FilePath = path
+			track.StreamURL = streamURL
+			album, artist = track.Album, track.Artist
+		}
 
 		coverCandidates := []string{"cover.jpg", "cover.png", "folder.jpg", "folder.png"}
 		parentDir := filepath.Dir(path)
 		for _, coverName := range coverCandidates {
 			coverPath := filepath.Join(parentDir, coverName)
 			if _, err := os.Stat(coverPath); err == nil {
-				track.AlbumArtURL = fmt.Sprintf("%s/api/v1/artwork/%s", c.baseURL, trackID)
+				track.AlbumArtURL = fmt.Sprintf("%s/api/v1/artwork/%s", c.baseURL, url.PathEscape(trackID))
 				break
 			}
 		}
 
+		if pathID != trackID {
+			c.offlineAliases[pathID] = track
+		}
+		if _, exists := c.tracks[trackID]; exists {
+			return nil
+		}
 		c.tracks[trackID] = track
 
-		albumID := "alb_" + trackID[:6]
+		albumID := "alb_" + pathID[:6]
 		if _, exists := c.albums[album]; !exists {
 			c.albums[album] = models.Album{
 				ID:         albumID,
@@ -146,6 +174,9 @@ func (c *Catalog) GetTrack(id string) (models.Track, bool) {
 	defer c.mu.RUnlock()
 
 	t, exists := c.tracks[id]
+	if !exists {
+		t, exists = c.offlineAliases[id]
+	}
 	return t, exists
 }
 

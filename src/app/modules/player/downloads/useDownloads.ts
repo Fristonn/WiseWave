@@ -79,31 +79,32 @@ export function useDownloads() {
     const source = { ...track, duration_seconds: trackDurationSeconds(track) };
     pendingIDs.current.add(track.id);
     setJobs((items) => [...items.filter((item) => item.track.id !== track.id), { track: source, status: "queued" }]);
+    let completed = false;
     chain.current = chain.current.then(async () => {
       setJobs((items) => items.map((item) => item.track.id === track.id ? { ...item, status: "downloading", error: undefined } : item));
-      let result: DownloadResult | null;
-      try {
-        result = await Music.download(source);
-        if (!result) throw new Error("missing download result");
-      } catch {
-        setJobs((items) => items.map((item) => item.track.id === track.id ? { ...item, status: "failed", error: "couldn't download this song. try again" } : item));
-        show({ text: "couldn't download this song. try again" });
-        return;
-      }
-      const item = savedDownload(source, result);
+      const result = await Music.download(source);
+      if (!result) throw new Error("missing download result");
+      completed = true;
       savedIDs.current.add(track.id);
+      const item = savedDownload(source, result);
       setSaved((items) => [item, ...items.filter((savedTrack) => savedTrack.id !== track.id)]);
       setJobs((items) => items.filter((job) => job.track.id !== track.id));
       await refresh();
-    }).finally(() => {
-      pendingIDs.current.delete(track.id);
     }).catch(() => {
-      reload();
+      if (completed) {
+        setJobs((items) => items.filter((job) => job.track.id !== track.id));
+        reload();
+        return;
+      }
+      setJobs((items) => items.map((item) => item.track.id === track.id ? { ...item, status: "failed", error: "couldn't download this song. try again" } : item));
+      show({ text: "couldn't download this song. try again" });
+    }).catch(() => {}).finally(() => {
+      pendingIDs.current.delete(track.id);
     });
   }, [refresh, reload, show]);
 
   const state = useCallback((id: string): DownloadState => {
-    if (saved.some((track) => track.id === id)) return "saved";
+    if (savedIDs.current.has(id) || saved.some((track) => track.id === id)) return "saved";
     return jobs.find((job) => job.track.id === id)?.status;
   }, [saved, jobs]);
   const remove = useCallback(async (track: Track) => {

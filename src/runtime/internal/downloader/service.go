@@ -277,7 +277,10 @@ func (s *Service) DownloadTrack(trackID, title, artist, album string, durationSe
 
 	cleanArtist := sanitizeFileName(artist)
 	cleanTitle := sanitizeFileName(title)
-	cleanID := sanitizeFileName(trackID)
+	cleanID := storage.ProviderDownloadFileID(trackID)
+	if cleanID == "" {
+		cleanID = sanitizeFileName(trackID)
+	}
 	baseName := fmt.Sprintf("%s - %s [%s]", cleanArtist, cleanTitle, cleanID)
 	targetDir := s.offlineDir
 	if s.perSongFolders {
@@ -455,8 +458,6 @@ func (s *Service) ListOfflineTracks() ([]OfflineTrack, error) {
 		".opus": true,
 	}
 
-	idExtractRegex := regexp.MustCompile(`\[([A-Za-z0-9_-]+)\]$`)
-
 	type offlineEntry struct {
 		directory string
 		entry     os.DirEntry
@@ -493,20 +494,9 @@ func (s *Service) ListOfflineTracks() ([]OfflineTrack, error) {
 			continue
 		}
 
-		title := baseName
+		trackID, title := storage.OfflineFileIdentity(baseName)
 		artist := "Unknown Artist"
-		trackID := baseName
-
-		if match := idExtractRegex.FindStringSubmatch(baseName); len(match) == 2 {
-			trackID = match[1]
-			cleanBase := strings.TrimSpace(strings.TrimSuffix(baseName, match[0]))
-			if parts := strings.SplitN(cleanBase, " - ", 2); len(parts) == 2 {
-				artist = strings.TrimSpace(parts[0])
-				title = strings.TrimSpace(parts[1])
-			} else {
-				title = cleanBase
-			}
-		} else if parts := strings.SplitN(baseName, " - ", 2); len(parts) == 2 {
+		if parts := strings.SplitN(title, " - ", 2); len(parts) == 2 {
 			artist = strings.TrimSpace(parts[0])
 			title = strings.TrimSpace(parts[1])
 		}
@@ -541,18 +531,15 @@ func (s *Service) ListOfflineTracks() ([]OfflineTrack, error) {
 			HasTtml:        hasTtml,
 			ModifiedAt:     info.ModTime().UnixMilli(),
 		}
-		if data, err := os.ReadFile(fullAudioPath + ".json"); err == nil {
-			var metadata models.Track
-			if json.Unmarshal(data, &metadata) == nil && metadata.ID != "" {
-				track.ID = metadata.ID
-				track.Title = metadata.Title
-				track.Artist = metadata.Artist
-				track.Album = metadata.Album
-				track.Duration = metadata.Duration
-				track.DurationSeconds = metadata.DurationSeconds
-				track.AlbumArtURL = metadata.AlbumArtURL
-				track.IsExplicit = metadata.IsExplicit
-			}
+		if metadata, ok := storage.ReadOfflineTrackMetadata(fullAudioPath); ok {
+			track.ID = metadata.ID
+			track.Title = metadata.Title
+			track.Artist = metadata.Artist
+			track.Album = metadata.Album
+			track.Duration = metadata.Duration
+			track.DurationSeconds = metadata.DurationSeconds
+			track.AlbumArtURL = metadata.AlbumArtURL
+			track.IsExplicit = metadata.IsExplicit
 		}
 		tracks = append(tracks, track)
 	}
@@ -647,7 +634,7 @@ func (s *Service) GetOfflineAudioFile(trackID string) (string, string, error) {
 
 	cleanID := strings.TrimSpace(trackID)
 	for _, t := range tracks {
-		if t.ID == cleanID || strings.EqualFold(t.AudioFileName, cleanID) || strings.Contains(t.AudioFileName, "["+cleanID+"]") {
+		if t.matchesID(cleanID) {
 			return t.AudioFilePath, t.AudioFileName, nil
 		}
 	}
@@ -663,7 +650,7 @@ func (s *Service) GetOfflineLyricsFile(trackID string) (string, string, error) {
 
 	cleanID := strings.TrimSpace(trackID)
 	for _, t := range tracks {
-		if t.ID == cleanID || strings.EqualFold(t.AudioFileName, cleanID) || strings.Contains(t.AudioFileName, "["+cleanID+"]") {
+		if t.matchesID(cleanID) {
 			if t.LyricsFilePath != "" {
 				return t.LyricsFilePath, filepath.Base(t.LyricsFilePath), nil
 			}
@@ -674,6 +661,10 @@ func (s *Service) GetOfflineLyricsFile(trackID string) (string, string, error) {
 	return "", "", fmt.Errorf("track not found")
 }
 
+func (track OfflineTrack) matchesID(id string) bool {
+	return track.ID == id || strings.EqualFold(track.AudioFileName, id) || strings.Contains(track.AudioFileName, "["+id+"]")
+}
+
 func (s *Service) StreamZipBundle(trackID string, w io.Writer) (string, error) {
 	tracks, err := s.ListOfflineTracks()
 	if err != nil {
@@ -682,7 +673,7 @@ func (s *Service) StreamZipBundle(trackID string, w io.Writer) (string, error) {
 
 	var matched *OfflineTrack
 	for _, t := range tracks {
-		if t.ID == trackID || strings.EqualFold(t.AudioFileName, trackID) {
+		if t.matchesID(trackID) {
 			matched = &t
 			break
 		}

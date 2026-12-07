@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,6 +32,15 @@ var hopByHopHeaders = map[string]bool{
 	"trailer":             true,
 	"transfer-encoding":   true,
 	"upgrade":             true,
+}
+
+func requestTrackID(c *fiber.Ctx) string {
+	id := c.Params("id")
+	decoded, err := url.PathUnescape(id)
+	if err != nil {
+		return id
+	}
+	return decoded
 }
 
 type StreamHandler struct {
@@ -100,7 +110,7 @@ func (h *StreamHandler) resolveAudio(ctx context.Context, trackID string) (*inne
 }
 
 func (h *StreamHandler) HandleResolve(c *fiber.Ctx) error {
-	trackID := c.Params("id")
+	trackID := requestTrackID(c)
 	ctx, cancel := context.WithTimeout(c.UserContext(), 30*time.Second)
 	defer cancel()
 	stream, cached, failure := h.resolveAudio(ctx, trackID)
@@ -119,7 +129,7 @@ func (h *StreamHandler) HandleResolve(c *fiber.Ctx) error {
 }
 
 func (h *StreamHandler) HandleStream(c *fiber.Ctx) error {
-	trackID := c.Params("id")
+	trackID := requestTrackID(c)
 
 	if track, exists := h.catalog.GetTrack(trackID); exists && track.FilePath != "" {
 		if _, failure := os.Stat(track.FilePath); failure == nil {
@@ -362,7 +372,7 @@ func getMimeType(filePath string) string {
 }
 
 func (h *StreamHandler) HandleArtwork(c *fiber.Ctx) error {
-	trackID := c.Params("id")
+	trackID := requestTrackID(c)
 	track, exists := h.catalog.GetTrack(trackID)
 	if !exists || track.FilePath == "" {
 		return c.Status(fiber.StatusNotFound).SendString("Track not found")

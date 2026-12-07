@@ -159,6 +159,34 @@ test("download success survives a list failure and an unexpected rejection canno
   assert.equal(renderDownloads().error, "");
 });
 
+test("an unexpected error processing a saved download removes the pending row", async (t) => {
+  const view = mountDownloads(t);
+  requests[0].resolve([]);
+  const next = deferred();
+  const track = song("saved-without-details");
+  mocks.download = (item) => item.id === track.id
+    ? Promise.resolve({ ...savedResult(item), audio_file_path: undefined })
+    : next.promise;
+  await flush();
+  view.download(track);
+  view.download(song("next"));
+  await flush();
+  assert.deepEqual(downloads, [track.id, "next"]);
+  assert.equal(renderDownloads().jobs.some((job) => job.track.id === track.id), false);
+  assert.equal(renderDownloads().state(track.id), "saved");
+  requests[1].reject(new Error("list unavailable"));
+  await flush();
+  assert.equal(renderDownloads().state(track.id), "saved");
+  assert.equal(renderDownloads().error, "couldn't load your downloads. try again");
+  view.download(track);
+  next.resolve(savedResult(song("next")));
+  await flush();
+  assert.deepEqual(downloads, [track.id, "next"]);
+  requests[2].resolve([{ id: track.id }, { id: "next" }]);
+  await flush();
+  assert.equal(renderDownloads().jobs.length, 0);
+});
+
 function installImages(t, pixelData) {
   const images = [];
   globalThis.Image = class {
