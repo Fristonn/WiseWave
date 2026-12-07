@@ -66,6 +66,16 @@ npx mygo build -platform windows/amd64,windows/arm64
 
 Build artifacts are written under `dist/windows-amd64/` and `dist/windows-arm64/`.
 
+## Standalone local runtime
+
+`go run . --server` starts the optional HTTP runtime on `127.0.0.1:8080`. Set `PORT` or `MEDIA_DIR` to override the defaults. The desktop app uses its native bridge and needs no runtime token.
+
+To enable HTTP downloads and rescans, set `WISEWAVE_RUNTIME_TOKEN` to a long random value before starting the server. Send that value in the `Authorization: Bearer <token>` request header. With no token configured, the two write endpoints return HTTP 401. Development browser requests are allowed from port 5173 on `127.0.0.1` and `localhost` when `ENV=development` (the default).
+
+## Regression checks
+
+Run `go test -race ./...` and `go vet ./...` from both the repository root and `src/runtime`. The frontend checks use Node.js 22.15 or newer. Run `node --test scripts/runtime.test.mjs` and `npm run build:web` from the repository root.
+
 ## Thank you to the open source community!!!
 
 Lyrics in WiseWave are possible thanks to the open source providers who make their work available. We’re grateful for their contributions; you can find their credits and licenses in the app under **About / Licenses**.

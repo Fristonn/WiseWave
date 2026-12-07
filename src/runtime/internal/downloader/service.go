@@ -116,7 +116,8 @@ func NewService(
 		lyricsService: lyricsService,
 		streamCache:   streamCache,
 		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout:       60 * time.Second,
+			CheckRedirect: jiosaavn.CheckMediaRedirect,
 		},
 	}
 }
@@ -158,6 +159,41 @@ func (s *Service) resolveStreamURL(trackID, title, artist string) (string, error
 		return "", fmt.Errorf("this stream cannot be saved for offline playback")
 	}
 	return stream.URL, nil
+}
+
+func (s *Service) openStream(streamURL string) (*http.Response, error) {
+	if s.streamOpener != nil {
+		return s.streamOpener(streamURL)
+	}
+	req, err := http.NewRequest(http.MethodGet, streamURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
+	return s.httpClient.Do(req)
+}
+
+func (s *Service) openDownload(trackID, title, artist, streamURL string) (*http.Response, error) {
+	resp, err := s.openStream(streamURL)
+	if err == nil && cache.StreamURLRejected(resp.StatusCode) {
+		_ = resp.Body.Close()
+		s.streamCache.Invalidate(trackID)
+		streamURL, err = s.resolveStreamURL(trackID, title, artist)
+		if err == nil {
+			resp, err = s.openStream(streamURL)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("audio stream request failed: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
+		_ = resp.Body.Close()
+		if cache.StreamURLRejected(resp.StatusCode) {
+			s.streamCache.Invalidate(trackID)
+		}
+		return nil, fmt.Errorf("audio stream source returned HTTP %d", resp.StatusCode)
+	}
+	return resp, nil
 }
 
 func sanitizeFileName(name string) string {
@@ -241,7 +277,10 @@ func (s *Service) DownloadTrack(trackID, title, artist, album string, durationSe
 
 	cleanArtist := sanitizeFileName(artist)
 	cleanTitle := sanitizeFileName(title)
-	cleanID := sanitizeFileName(trackID)
+	cleanID := storage.ProviderDownloadFileID(trackID)
+	if cleanID == "" {
+		cleanID = sanitizeFileName(trackID)
+	}
 	baseName := fmt.Sprintf("%s - %s [%s]", cleanArtist, cleanTitle, cleanID)
 	targetDir := s.offlineDir
 	if s.perSongFolders {
@@ -264,26 +303,11 @@ func (s *Service) DownloadTrack(trackID, title, artist, album string, durationSe
 		defer os.Remove(targetDir)
 	}
 
-	req, err := http.NewRequest("GET", streamURL, nil)
+	resp, err := s.openDownload(trackID, title, artist, streamURL)
 	if err != nil {
-		return nil, fmt.Errorf("cannot prepare stream request: %w", err)
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36")
-
-	var resp *http.Response
-	if s.streamOpener != nil {
-		resp, err = s.streamOpener(streamURL)
-	} else {
-		resp, err = s.httpClient.Do(req)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("audio stream request failed: %w", err)
+		return nil, err
 	}
 	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
-		return nil, fmt.Errorf("audio stream source returned HTTP %d", resp.StatusCode)
-	}
 
 	peekBuf := make([]byte, 512)
 	source := innertube.WrapIfSABR(resp)
@@ -434,8 +458,6 @@ func (s *Service) ListOfflineTracks() ([]OfflineTrack, error) {
 		".opus": true,
 	}
 
-	idExtractRegex := regexp.MustCompile(`\[([A-Za-z0-9_-]+)\]$`)
-
 	type offlineEntry struct {
 		directory string
 		entry     os.DirEntry
@@ -472,20 +494,9 @@ func (s *Service) ListOfflineTracks() ([]OfflineTrack, error) {
 			continue
 		}
 
-		title := baseName
+		trackID, title := storage.OfflineFileIdentity(baseName)
 		artist := "Unknown Artist"
-		trackID := baseName
-
-		if match := idExtractRegex.FindStringSubmatch(baseName); len(match) == 2 {
-			trackID = match[1]
-			cleanBase := strings.TrimSpace(strings.TrimSuffix(baseName, match[0]))
-			if parts := strings.SplitN(cleanBase, " - ", 2); len(parts) == 2 {
-				artist = strings.TrimSpace(parts[0])
-				title = strings.TrimSpace(parts[1])
-			} else {
-				title = cleanBase
-			}
-		} else if parts := strings.SplitN(baseName, " - ", 2); len(parts) == 2 {
+		if parts := strings.SplitN(title, " - ", 2); len(parts) == 2 {
 			artist = strings.TrimSpace(parts[0])
 			title = strings.TrimSpace(parts[1])
 		}
@@ -520,18 +531,15 @@ func (s *Service) ListOfflineTracks() ([]OfflineTrack, error) {
 			HasTtml:        hasTtml,
 			ModifiedAt:     info.ModTime().UnixMilli(),
 		}
-		if data, err := os.ReadFile(fullAudioPath + ".json"); err == nil {
-			var metadata models.Track
-			if json.Unmarshal(data, &metadata) == nil && metadata.ID != "" {
-				track.ID = metadata.ID
-				track.Title = metadata.Title
-				track.Artist = metadata.Artist
-				track.Album = metadata.Album
-				track.Duration = metadata.Duration
-				track.DurationSeconds = metadata.DurationSeconds
-				track.AlbumArtURL = metadata.AlbumArtURL
-				track.IsExplicit = metadata.IsExplicit
-			}
+		if metadata, ok := storage.ReadOfflineTrackMetadata(fullAudioPath); ok {
+			track.ID = metadata.ID
+			track.Title = metadata.Title
+			track.Artist = metadata.Artist
+			track.Album = metadata.Album
+			track.Duration = metadata.Duration
+			track.DurationSeconds = metadata.DurationSeconds
+			track.AlbumArtURL = metadata.AlbumArtURL
+			track.IsExplicit = metadata.IsExplicit
 		}
 		tracks = append(tracks, track)
 	}
@@ -626,7 +634,7 @@ func (s *Service) GetOfflineAudioFile(trackID string) (string, string, error) {
 
 	cleanID := strings.TrimSpace(trackID)
 	for _, t := range tracks {
-		if t.ID == cleanID || strings.EqualFold(t.AudioFileName, cleanID) || strings.Contains(t.AudioFileName, "["+cleanID+"]") {
+		if t.matchesID(cleanID) {
 			return t.AudioFilePath, t.AudioFileName, nil
 		}
 	}
@@ -642,7 +650,7 @@ func (s *Service) GetOfflineLyricsFile(trackID string) (string, string, error) {
 
 	cleanID := strings.TrimSpace(trackID)
 	for _, t := range tracks {
-		if t.ID == cleanID || strings.EqualFold(t.AudioFileName, cleanID) || strings.Contains(t.AudioFileName, "["+cleanID+"]") {
+		if t.matchesID(cleanID) {
 			if t.LyricsFilePath != "" {
 				return t.LyricsFilePath, filepath.Base(t.LyricsFilePath), nil
 			}
@@ -653,6 +661,10 @@ func (s *Service) GetOfflineLyricsFile(trackID string) (string, string, error) {
 	return "", "", fmt.Errorf("track not found")
 }
 
+func (track OfflineTrack) matchesID(id string) bool {
+	return track.ID == id || strings.EqualFold(track.AudioFileName, id) || strings.Contains(track.AudioFileName, "["+id+"]")
+}
+
 func (s *Service) StreamZipBundle(trackID string, w io.Writer) (string, error) {
 	tracks, err := s.ListOfflineTracks()
 	if err != nil {
@@ -661,7 +673,7 @@ func (s *Service) StreamZipBundle(trackID string, w io.Writer) (string, error) {
 
 	var matched *OfflineTrack
 	for _, t := range tracks {
-		if t.ID == trackID || strings.EqualFold(t.AudioFileName, trackID) {
+		if t.matchesID(trackID) {
 			matched = &t
 			break
 		}

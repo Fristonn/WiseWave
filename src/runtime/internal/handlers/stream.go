@@ -6,6 +6,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,6 +32,15 @@ var hopByHopHeaders = map[string]bool{
 	"trailer":             true,
 	"transfer-encoding":   true,
 	"upgrade":             true,
+}
+
+func requestTrackID(c *fiber.Ctx) string {
+	id := c.Params("id")
+	decoded, err := url.PathUnescape(id)
+	if err != nil {
+		return id
+	}
+	return decoded
 }
 
 type StreamHandler struct {
@@ -73,7 +83,7 @@ func NewStreamHandler(
 		saavn:      saavn,
 		gaana:      gaana,
 		spotify:    spotifyClient,
-		httpClient: &http.Client{Transport: transport},
+		httpClient: &http.Client{Transport: transport, CheckRedirect: jiosaavn.CheckMediaRedirect},
 	}
 }
 
@@ -100,7 +110,7 @@ func (h *StreamHandler) resolveAudio(ctx context.Context, trackID string) (*inne
 }
 
 func (h *StreamHandler) HandleResolve(c *fiber.Ctx) error {
-	trackID := c.Params("id")
+	trackID := requestTrackID(c)
 	ctx, cancel := context.WithTimeout(c.UserContext(), 30*time.Second)
 	defer cancel()
 	stream, cached, failure := h.resolveAudio(ctx, trackID)
@@ -119,7 +129,7 @@ func (h *StreamHandler) HandleResolve(c *fiber.Ctx) error {
 }
 
 func (h *StreamHandler) HandleStream(c *fiber.Ctx) error {
-	trackID := c.Params("id")
+	trackID := requestTrackID(c)
 
 	if track, exists := h.catalog.GetTrack(trackID); exists && track.FilePath != "" {
 		if _, failure := os.Stat(track.FilePath); failure == nil {
@@ -138,22 +148,22 @@ func (h *StreamHandler) HandleStream(c *fiber.Ctx) error {
 		return c.Redirect(stream.URL, fiber.StatusFound)
 	}
 
-	return h.proxyRemoteStream(c, stream.URL)
+	return h.proxyRemoteStream(c, trackID, stream.URL)
 }
 
-func (h *StreamHandler) proxyRemoteStream(c *fiber.Ctx, remoteURL string) error {
-	req, failure := http.NewRequestWithContext(c.Context(), "GET", remoteURL, nil)
-	if failure != nil {
-		return c.Status(fiber.StatusInternalServerError).SendString("Request creation failed")
+func (h *StreamHandler) proxyRemoteStream(c *fiber.Ctx, trackID, remoteURL string) error {
+	open := func(streamURL string) (*http.Response, error) {
+		req, failure := http.NewRequestWithContext(c.Context(), http.MethodGet, streamURL, nil)
+		if failure != nil {
+			return nil, failure
+		}
+		if rangeHeader := c.Get("Range"); rangeHeader != "" {
+			req.Header.Set("Range", rangeHeader)
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+		return h.httpClient.Do(req)
 	}
-
-	if rangeHeader := c.Get("Range"); rangeHeader != "" {
-		req.Header.Set("Range", rangeHeader)
-	}
-
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-
-	resp, failure := h.httpClient.Do(req)
+	resp, failure := open(remoteURL)
 	if failure != nil {
 		if c.Context().Err() != nil {
 			return nil
@@ -161,22 +171,23 @@ func (h *StreamHandler) proxyRemoteStream(c *fiber.Ctx, remoteURL string) error 
 		return c.Status(fiber.StatusBadGateway).SendString("Remote audio fetch failed")
 	}
 
-	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusGone {
+	if cache.StreamURLRejected(resp.StatusCode) {
 		_ = resp.Body.Close()
-		trackID := c.Params("id")
 		h.cache.Invalidate(trackID)
-		resolved, failure := h.tube.ResolveAudioStream(trackID)
-		if failure == nil {
-			h.cache.Put(trackID, *resolved)
-			reqRetry, errRetry := http.NewRequestWithContext(c.Context(), "GET", resolved.URL, nil)
-			if errRetry == nil {
-				if rangeHeader := c.Get("Range"); rangeHeader != "" {
-					reqRetry.Header.Set("Range", rangeHeader)
-				}
-				reqRetry.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-				if respRetry, errDo := h.httpClient.Do(reqRetry); errDo == nil && respRetry.StatusCode < 400 {
-					resp = respRetry
-				}
+		ctx, cancel := context.WithTimeout(c.UserContext(), 30*time.Second)
+		resolved, _, resolveErr := h.resolveAudio(ctx, trackID)
+		cancel()
+		if resolveErr != nil {
+			return c.Status(resp.StatusCode).SendString("Remote audio fetch error")
+		}
+		if resolved.IsHLS {
+			return c.Redirect(resolved.URL, fiber.StatusFound)
+		}
+		resp, failure = open(resolved.URL)
+		if failure != nil || cache.StreamURLRejected(resp.StatusCode) {
+			h.cache.Invalidate(trackID)
+			if failure != nil {
+				return c.Status(fiber.StatusBadGateway).SendString("Remote audio fetch failed")
 			}
 		}
 	}
@@ -361,7 +372,7 @@ func getMimeType(filePath string) string {
 }
 
 func (h *StreamHandler) HandleArtwork(c *fiber.Ctx) error {
-	trackID := c.Params("id")
+	trackID := requestTrackID(c)
 	track, exists := h.catalog.GetTrack(trackID)
 	if !exists || track.FilePath == "" {
 		return c.Status(fiber.StatusNotFound).SendString("Track not found")

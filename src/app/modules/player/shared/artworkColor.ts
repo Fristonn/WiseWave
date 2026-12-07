@@ -26,9 +26,25 @@ export const DEFAULT_PLAYLIST_THEME: LyricsTheme = {
   gradient: "linear-gradient(to bottom, #343343 0%, #202028 60%, #0c0c0c 100%)",
 };
 
-const themeCache = new Map<string, LyricsTheme>();
+const themeCache = new Map<string, { theme: LyricsTheme; expiresAt: number }>();
 const pendingThemes = new Map<string, Promise<LyricsTheme>>();
 const MAX_CACHE_SIZE = 250;
+const FAILED_THEME_TTL = 30_000;
+
+function cacheTheme(url: string, theme: LyricsTheme, expiresAt = Infinity): LyricsTheme {
+  themeCache.delete(url);
+  if (themeCache.size >= MAX_CACHE_SIZE) {
+    const oldest = themeCache.keys().next().value;
+    if (oldest !== undefined) themeCache.delete(oldest);
+  }
+  themeCache.set(url, { theme, expiresAt });
+  return theme;
+}
+
+function cachedTheme(url: string): LyricsTheme | undefined {
+  const entry = themeCache.get(url);
+  return entry && entry.expiresAt > Date.now() ? entry.theme : undefined;
+}
 
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   r /= 255;
@@ -87,7 +103,8 @@ interface Swatch {
 }
 
 export function extractArtworkTheme(imageUrl: string): Promise<LyricsTheme> {
-  const cached = themeCache.get(imageUrl);
+  if (!imageUrl) return Promise.resolve(DEFAULT_LYRICS_THEME);
+  const cached = cachedTheme(imageUrl);
   if (cached) return Promise.resolve(cached);
   const pending = pendingThemes.get(imageUrl);
   if (pending) return pending;
@@ -97,10 +114,6 @@ export function extractArtworkTheme(imageUrl: string): Promise<LyricsTheme> {
 }
 
 async function loadArtworkTheme(imageUrl: string): Promise<LyricsTheme> {
-  if (!imageUrl) return DEFAULT_LYRICS_THEME;
-  const cached = themeCache.get(imageUrl);
-  if (cached) return cached;
-
   try {
     const img = new Image();
     if (/^https?:/i.test(imageUrl)) {
@@ -109,23 +122,23 @@ async function loadArtworkTheme(imageUrl: string): Promise<LyricsTheme> {
     }
 
     await new Promise<void>((resolve, reject) => {
-      let settled = false;
+      const cleanup = () => {
+        clearTimeout(timeoutId);
+        img.onload = null;
+        img.onerror = null;
+      };
       const done = () => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timeoutId);
-          resolve();
-        }
+        cleanup();
+        resolve();
       };
       const fail = () => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timeoutId);
-          reject(new Error("Image failed to load"));
-        }
+        cleanup();
+        reject(new Error("Image failed to load"));
       };
-
-      const timeoutId = setTimeout(fail, 4000);
+      const timeoutId = setTimeout(() => {
+        fail();
+        img.removeAttribute("src");
+      }, 4000);
       img.onload = done;
       img.onerror = fail;
       img.src = imageUrl;
@@ -137,7 +150,7 @@ async function loadArtworkTheme(imageUrl: string): Promise<LyricsTheme> {
     canvas.width = sampleSize;
     canvas.height = sampleSize;
     const ctx = canvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) return DEFAULT_LYRICS_THEME;
+    if (!ctx) return cacheTheme(imageUrl, DEFAULT_LYRICS_THEME, Date.now() + FAILED_THEME_TTL);
 
     ctx.drawImage(img, 0, 0, sampleSize, sampleSize);
     const imageData = ctx.getImageData(0, 0, sampleSize, sampleSize);
@@ -171,8 +184,7 @@ async function loadArtworkTheme(imageUrl: string): Promise<LyricsTheme> {
     }
 
     if (totalSamples === 0 || quantizedBuckets.size === 0) {
-      themeCache.set(imageUrl, DEFAULT_LYRICS_THEME);
-      return DEFAULT_LYRICS_THEME;
+      return cacheTheme(imageUrl, DEFAULT_LYRICS_THEME);
     }
 
     const sortedBuckets = Array.from(quantizedBuckets.values()).sort((a, b) => b.count - a.count);
@@ -185,7 +197,11 @@ async function loadArtworkTheme(imageUrl: string): Promise<LyricsTheme> {
       const [h, s, l] = rgbToHsl(r, g, blue);
 
       const existing = swatches.find(
-        (sw) => Math.hypot(sw.r - r, sw.g - g, sw.b - blue) < 32 || (Math.abs(sw.h - h) < 18 && Math.abs(sw.s - s) < 0.22)
+        (sw) => {
+          const hueDifference = Math.abs(sw.h - h);
+          const hueDistance = Math.min(hueDifference, 360 - hueDifference);
+          return Math.hypot(sw.r - r, sw.g - g, sw.b - blue) < 32 || (hueDistance < 18 && Math.abs(sw.s - s) < 0.22);
+        }
       );
       if (existing) {
         existing.population += b.count;
@@ -249,14 +265,9 @@ async function loadArtworkTheme(imageUrl: string): Promise<LyricsTheme> {
       gradient,
     };
 
-    if (themeCache.size >= MAX_CACHE_SIZE) {
-      themeCache.delete(themeCache.keys().next().value!);
-    }
-    themeCache.set(imageUrl, theme);
-
-    return theme;
+    return cacheTheme(imageUrl, theme);
   } catch {
-    return DEFAULT_LYRICS_THEME;
+    return cacheTheme(imageUrl, DEFAULT_LYRICS_THEME, Date.now() + FAILED_THEME_TTL);
   }
 }
 
@@ -269,7 +280,7 @@ export function useImageTheme(imageUrl: string | null | undefined, fallback: Lyr
       return;
     }
 
-    if (themeCache.has(artworkUrl)) {
+    if (cachedTheme(artworkUrl)) {
       return;
     }
 
@@ -285,7 +296,9 @@ export function useImageTheme(imageUrl: string | null | undefined, fallback: Lyr
     };
   }, [artworkUrl, fallback]);
 
-  return themeCache.get(artworkUrl) || (result.url === artworkUrl ? result.theme : fallback);
+  const cached = cachedTheme(artworkUrl);
+  if (cached) return cached === DEFAULT_LYRICS_THEME ? fallback : cached;
+  return result.url === artworkUrl ? result.theme : fallback;
 }
 
 export function useArtworkTheme(track: Track | null | undefined): LyricsTheme {

@@ -1,5 +1,5 @@
 import type { Track } from "../../../mygo";
-import { loadRelatedTracks } from "../shared/relatedTracks";
+import { loadRelatedTracks, supportsRelatedTracks } from "../shared/relatedTracks";
 import { eligibleTasteTrack, rankTaste } from "../personalization/taste";
 
 export type RecommendationBucket = { seed: string; tracks: Track[] };
@@ -19,7 +19,7 @@ function songKey(track: Track): string {
 }
 
 export function recommendationSeeds(tracks: Track[], refresh: number): string {
-  const unique = new Map(tracks.filter((track) => /^[A-Za-z0-9_-]{11}$/.test(track.id)).map((track) => [track.id, track]));
+  const unique = new Map(tracks.filter((track) => supportsRelatedTracks(track.id)).map((track) => [track.id, track]));
   const groups = new Map<string, Track[]>();
   for (const track of unique.values()) {
     const key = artistKey(track) || track.id;
@@ -42,9 +42,10 @@ export function recommendationSeeds(tracks: Track[], refresh: number): string {
   return seeds.join(",");
 }
 
-export async function loadRecommendationBuckets(seeds: string[], fresh: boolean): Promise<RecommendationBucket[]> {
+export async function loadRecommendationBuckets(seeds: string[], fresh: boolean) {
   const results = await Promise.allSettled(seeds.map(async (seed) => ({ seed, tracks: await loadRelatedTracks(seed, fresh) })));
-  return results.flatMap((result) => result.status === "fulfilled" && result.value.tracks.length ? [result.value] : []);
+  const buckets = results.flatMap((result) => result.status === "fulfilled" && result.value.tracks.length ? [result.value] : []);
+  return { buckets, failed: !buckets.length && results.some((result) => result.status === "rejected") };
 }
 
 export function recommendedTracks(buckets: RecommendationBucket[], playlist: Track[], excluded: ReadonlySet<string>, limit: number): Track[] {

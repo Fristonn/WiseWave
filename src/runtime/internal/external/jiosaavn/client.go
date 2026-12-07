@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
@@ -16,6 +17,16 @@ import (
 
 	"wisewave-runtime/internal/innertube"
 	"wisewave-runtime/internal/models"
+)
+
+const (
+	maxResponseSize   = 4 << 20
+	streamFallbackTTL = 15 * time.Minute
+)
+
+var (
+	bitratePattern = regexp.MustCompile(`_(?:12|48|96|160|320)\.mp4$`)
+	mediaHostname  = regexp.MustCompile(`^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+saavncdn\.com$`)
 )
 
 type Client struct {
@@ -71,7 +82,7 @@ func (c *Client) SearchContext(ctx context.Context, query string) ([]models.Trac
 		return nil, fmt.Errorf("saavn search returned %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readResponse(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -185,6 +196,9 @@ func (c *Client) ResolveAudioStream(saavnID string) (*innertube.ResolvedAudioStr
 }
 
 func (c *Client) ResolveAudioStreamContext(ctx context.Context, saavnID string, maxBitrate int) (*innertube.ResolvedAudioStream, error) {
+	if maxBitrate > 0 && maxBitrate < 12000 {
+		return nil, fmt.Errorf("saavn has no stream within the requested bitrate limit")
+	}
 	cleanID := strings.TrimPrefix(saavnID, "saavn:")
 	cleanID = strings.TrimPrefix(cleanID, "jiosaavn:")
 
@@ -219,7 +233,7 @@ func (c *Client) ResolveAudioStreamContext(ctx context.Context, saavnID string, 
 		return nil, fmt.Errorf("saavn details returned %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readResponse(resp.Body)
 	if err != nil {
 		return nil, err
 	}
@@ -253,9 +267,9 @@ func (c *Client) ResolveAudioStreamContext(ctx context.Context, saavnID string, 
 	}
 
 	bitrate := 160000
-	highQuality := extractString(moreInfo, "320kbps")
-	if highQuality == "" {
-		highQuality = extractString(rawTrack, "320kbps")
+	highQuality, known := extractBool(moreInfo["320kbps"])
+	if !known {
+		highQuality, _ = extractBool(rawTrack["320kbps"])
 	}
 	switch {
 	case maxBitrate > 0 && maxBitrate < 48000:
@@ -264,18 +278,32 @@ func (c *Client) ResolveAudioStreamContext(ctx context.Context, saavnID string, 
 		bitrate = 48000
 	case maxBitrate > 0 && maxBitrate < 160000:
 		bitrate = 96000
-	case highQuality == "true" && (maxBitrate == 0 || maxBitrate >= 320000):
+	case highQuality && (maxBitrate <= 0 || maxBitrate >= 320000):
 		bitrate = 320000
 	}
 
-	bitrateRegex := regexp.MustCompile(`_(?:12|48|96|160|320)\.mp4`)
-	targetBitrateTag := fmt.Sprintf("_%d.mp4", bitrate/1000)
-	finalURL := bitrateRegex.ReplaceAllString(decryptedURL, targetBitrateTag)
-	finalURL = strings.Replace(finalURL, "http://", "https://", 1)
-
-	parsedURL, err := url.Parse(finalURL)
-	if err != nil || parsedURL.Scheme != "https" || !strings.HasSuffix(parsedURL.Hostname(), ".saavncdn.com") {
+	parsedURL, err := url.Parse(decryptedURL)
+	if err != nil || strings.Contains(decryptedURL, "#") {
+		return nil, fmt.Errorf("invalid saavn audio URL")
+	}
+	if parsedURL.Scheme == "http" {
+		parsedURL.Scheme = "https"
+	}
+	if !validMediaURL(parsedURL) {
 		return nil, fmt.Errorf("invalid saavn audio host")
+	}
+	targetBitrateTag := fmt.Sprintf("_%d.mp4", bitrate/1000)
+	if !bitratePattern.MatchString(parsedURL.EscapedPath()) {
+		return nil, fmt.Errorf("unrecognized saavn audio bitrate")
+	}
+	if path := parsedURL.EscapedPath(); !strings.HasSuffix(path, targetBitrateTag) {
+		parsedURL.RawPath = bitratePattern.ReplaceAllString(path, targetBitrateTag)
+		parsedURL.Path, _ = url.PathUnescape(parsedURL.RawPath)
+	}
+	now := time.Now()
+	expires := streamExpiration(parsedURL, now)
+	if !expires.After(now) {
+		return nil, fmt.Errorf("saavn audio URL has expired")
 	}
 	duration := extractInt(moreInfo, "duration")
 	if duration == 0 {
@@ -283,14 +311,76 @@ func (c *Client) ResolveAudioStreamContext(ctx context.Context, saavnID string, 
 	}
 
 	return &innertube.ResolvedAudioStream{
-		URL:         finalURL,
+		URL:         parsedURL.String(),
 		Bitrate:     bitrate,
 		MimeType:    "audio/mp4",
 		Codec:       "AAC",
 		DurationMs:  int64(max(0, duration)) * 1000,
 		Itag:        140,
-		ExpiresAtMs: time.Now().Add(4 * time.Hour).UnixMilli(),
+		ExpiresAtMs: expires.UnixMilli(),
 	}, nil
+}
+
+func readResponse(reader io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(reader, maxResponseSize+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxResponseSize {
+		return nil, fmt.Errorf("saavn response exceeds %d bytes", maxResponseSize)
+	}
+	return body, nil
+}
+
+func validMediaURL(media *url.URL) bool {
+	host := strings.ToLower(media.Hostname())
+	authority := strings.ToLower(media.Host)
+	_, queryErr := url.QueryUnescape(media.RawQuery)
+	return media.Scheme == "https" && media.Opaque == "" && media.User == nil &&
+		(authority == host || authority == host+":443") && mediaHostname.MatchString(host) &&
+		media.Path != "" && strings.IndexFunc(media.Path, func(r rune) bool { return r < 32 || r == 127 || r == '\\' }) < 0 &&
+		media.Fragment == "" && queryErr == nil
+}
+
+func CheckMediaRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
+	}
+	if len(via) != 0 && mediaHostname.MatchString(strings.ToLower(via[0].URL.Hostname())) && !validMediaURL(req.URL) {
+		return fmt.Errorf("invalid saavn audio redirect")
+	}
+	return nil
+}
+
+func streamExpiration(media *url.URL, now time.Time) time.Time {
+	var expires time.Time
+	record := func(value string) {
+		seconds, err := strconv.ParseInt(value, 10, 64)
+		if err == nil && seconds > 0 && seconds <= 253402300799 {
+			candidate := time.Unix(seconds, 0)
+			if expires.IsZero() || candidate.Before(expires) {
+				expires = candidate
+			}
+		}
+	}
+	for key, values := range media.Query() {
+		for _, value := range values {
+			switch strings.ToLower(key) {
+			case "exp", "expires":
+				record(value)
+			case "hdnea", "hdnts":
+				for part := range strings.SplitSeq(value, "~") {
+					if expiry, ok := strings.CutPrefix(part, "exp="); ok {
+						record(expiry)
+					}
+				}
+			}
+		}
+	}
+	if expires.IsZero() {
+		return now.Add(streamFallbackTTL)
+	}
+	return expires
 }
 
 func decryptSaavnMediaUrl(encrypted string) (string, error) {
@@ -316,11 +406,16 @@ func decryptSaavnMediaUrl(encrypted string) (string, error) {
 	}
 
 	padding := int(plaintext[len(plaintext)-1])
-	if padding > 0 && padding <= blockSize {
-		plaintext = plaintext[:len(plaintext)-padding]
+	if padding == 0 || padding > blockSize {
+		return "", fmt.Errorf("invalid saavn media padding")
+	}
+	for _, value := range plaintext[len(plaintext)-padding:] {
+		if int(value) != padding {
+			return "", fmt.Errorf("invalid saavn media padding")
+		}
 	}
 
-	return string(plaintext), nil
+	return string(plaintext[:len(plaintext)-padding]), nil
 }
 
 func assembleMatrix() []byte {
@@ -372,6 +467,21 @@ func extractInt(m map[string]interface{}, keys ...string) int {
 	return 0
 }
 
+func extractBool(value any) (bool, bool) {
+	switch value := value.(type) {
+	case bool:
+		return value, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "true":
+			return true, true
+		case "false":
+			return false, true
+		}
+	}
+	return false, false
+}
+
 func formatDuration(sec int) string {
 	if sec <= 0 {
 		return "0:00"
@@ -382,10 +492,5 @@ func formatDuration(sec int) string {
 }
 
 func cleanText(s string) string {
-	s = strings.ReplaceAll(s, "&quot;", "\"")
-	s = strings.ReplaceAll(s, "&amp;", "&")
-	s = strings.ReplaceAll(s, "&#039;", "'")
-	s = strings.ReplaceAll(s, "&lt;", "<")
-	s = strings.ReplaceAll(s, "&gt;", ">")
-	return strings.TrimSpace(s)
+	return strings.TrimSpace(html.UnescapeString(s))
 }

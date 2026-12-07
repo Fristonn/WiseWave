@@ -54,7 +54,7 @@ func (h *TrackHandler) GetTracks(c *fiber.Ctx) error {
 }
 
 func (h *TrackHandler) GetTrack(c *fiber.Ctx) error {
-	id := c.Params("id")
+	id := requestTrackID(c)
 	track, exists := h.catalog.GetTrack(id)
 	if !exists {
 		return err.Respond(c, fmt.Errorf("track not found in local library"), fiber.StatusNotFound)
