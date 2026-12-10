@@ -113,6 +113,7 @@ func Run(icon []byte) {
 		})
 		window.SetWindowButtonsTheme(mygo.ThemeDark)
 		trayControl.window = window
+		mini.parent = window
 		caption.attach(window)
 		window.OnLeaveFullScreen(func() {
 			if trayControl.playerFullscreen {

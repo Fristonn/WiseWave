@@ -306,8 +306,6 @@ export function MiniPlayer() {
       }
     };
     bus.postMessage({ type: "request" });
-    const closed = () => bus.postMessage({ type: "closed" });
-    window.addEventListener("beforeunload", closed);
 
     const keydown = (event: KeyboardEvent) => {
       if (event.key === "Escape" || (event.altKey && event.key.toLowerCase() === "m")) {
@@ -323,9 +321,7 @@ export function MiniPlayer() {
     window.addEventListener("keydown", keydown);
 
     return () => {
-      window.removeEventListener("beforeunload", closed);
       window.removeEventListener("keydown", keydown);
-      closed();
       bus.close();
       channel.current = null;
     };

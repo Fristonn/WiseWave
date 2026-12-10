@@ -31,6 +31,7 @@ export function PlayerBar({
   onQueue,
   onCloseQueue,
   onMini,
+  onMiniIntent,
   onArtist,
   onArtwork,
   onFullscreen,
@@ -45,6 +46,7 @@ export function PlayerBar({
   onQueue: () => void;
   onCloseQueue?: () => void;
   onMini: () => void;
+  onMiniIntent: () => void;
   onArtist: (track: Track) => void;
   onArtwork: () => void;
   onFullscreen: () => void;
@@ -469,6 +471,7 @@ export function PlayerBar({
           active={miniOpen}
           disabled={!controllable || music.trackLoading}
           onClick={onMini}
+          onIntent={onMiniIntent}
         >
           <PictureInPicture2 size={24} className={miniOpen ? "active-control" : ""} />
         </IconButton>

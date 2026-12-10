@@ -280,23 +280,26 @@ export function Player() {
       else if (message.action === "seek" && typeof message.value === "number" && Number.isFinite(message.value)) actions.seek(Math.max(0, Math.min(message.value, stateRef.current.duration)));
       else if (message.action === "volume" && typeof message.value === "number" && Number.isFinite(message.value)) actions.volume(Math.max(0, Math.min(message.value, 100)));
     };
+    let receivedMiniVisibility = false;
+    const stopMiniVisibility = events.miniVisibilityChanged.on((open) => { receivedMiniVisibility = true; setMiniOpen(open); });
+    void MiniWindow.isOpen().then((open) => { if (active && !receivedMiniVisibility) setMiniOpen(open); }).catch(() => {});
     const stopIslandVisibility = events.islandVisibilityChanged.on(setIslandOpen);
     const stopIslandActions = events.islandAction.on(playbackAction);
     void IslandWindow.isOpen().then((open) => { if (active) setIslandOpen(open); }).catch(() => {});
     bus.onmessage = (event) => {
       const message = event.data;
-      if (message?.type === "request") { setMiniOpen(true); bus.postMessage({ type: "state", state: stateRef.current }); }
-      else if (message?.type === "closed") setMiniOpen(false);
+      if (message?.type === "request") bus.postMessage({ type: "state", state: stateRef.current });
       else if (message?.type === "artist" && message.track?.id === stateRef.current.track?.id && typeof message.track.artist === "string") miniArtist.current(message.track);
       else if (message?.type === "action") playbackAction(message);
     };
-    return () => { active = false; stopIslandVisibility(); stopIslandActions(); bus.close(); miniChannel.current = null; };
+    return () => { active = false; stopMiniVisibility(); stopIslandVisibility(); stopIslandActions(); bus.close(); miniChannel.current = null; };
   }, []);
   useEffect(() => {
     if (miniOpen) miniChannel.current?.postMessage({ type: "state", state: miniState });
     if (islandOpen) void IslandWindow.update({ ...miniState, repeatMode: music.repeatMode, loading: music.trackLoading, buffering: music.buffering, reducedMotion: islandReducedMotion }).catch(() => music.setError("couldn't update the island"));
   }, [miniOpen, islandOpen, music.track, music.trackLoading, music.buffering, music.playing, music.position, music.duration, music.volume, music.muted, music.queue.length, music.upNext.length, music.repeatMode, music.autoplay, isLiked, islandReducedMotion]);
-  const toggleMini = () => { void (miniOpen ? MiniWindow.close() : MiniWindow.open()).then(() => setMiniOpen(!miniOpen)).catch(() => music.setError("couldn't open the mini player")); };
+  const toggleMini = () => { void MiniWindow.toggle().catch(() => music.setError("couldn't toggle the mini player")); };
+  const warmMini = () => { if (!miniOpen) void MiniWindow.warm().catch(() => {}); };
   useEffect(() => {
     const releasePointerFocus = () => {
       const focused = document.activeElement;
@@ -383,7 +386,7 @@ export function Player() {
     {welcomeOpen && <Welcome close={() => setWelcomeOpen(false)} />}
     <PlayerAlert message={downloads.error} onDismiss={downloads.clearError} />
     <PlayerAlert message={music.error || library.error} onDismiss={() => { music.setError(""); library.clearError(); }} />
-    <PlayerBar onFullscreen={openFullscreen} music={music} lyricsOpen={lyricsOpen} queueOpen={queueOpen} miniOpen={miniOpen} onLyrics={toggleLyrics} onQueue={() => setQueueOpen(!queueOpen)} onCloseQueue={() => setQueueOpen(false)} onMini={toggleMini} onArtist={openArtist} onArtwork={() => setMediaViewer(true)} liked={isLiked} onLike={() => { if (music.track) library.toggleLike(music.track); }} />
+    <PlayerBar onFullscreen={openFullscreen} music={music} lyricsOpen={lyricsOpen} queueOpen={queueOpen} miniOpen={miniOpen} onLyrics={toggleLyrics} onQueue={() => setQueueOpen(!queueOpen)} onCloseQueue={() => setQueueOpen(false)} onMini={toggleMini} onMiniIntent={warmMini} onArtist={openArtist} onArtwork={() => setMediaViewer(true)} liked={isLiked} onLike={() => { if (music.track) library.toggleLike(music.track); }} />
   </PlayerSurface></></SongMenuProvider></PlaylistMenuProvider>;
 }
 

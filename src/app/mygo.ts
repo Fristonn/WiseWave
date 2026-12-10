@@ -694,8 +694,17 @@ export const MiniWindow = {
   close(): Promise<void> {
     return call("MiniWindow.Close");
   },
+  isOpen(): Promise<boolean> {
+    return call("MiniWindow.IsOpen");
+  },
   open(): Promise<void> {
     return call("MiniWindow.Open");
+  },
+  toggle(): Promise<void> {
+    return call("MiniWindow.Toggle");
+  },
+  warm(): Promise<void> {
+    return call("MiniWindow.Warm");
   },
 } as const;
 
@@ -847,6 +856,7 @@ export const events = {
   captionMaximizedChanged: event<boolean>("caption-maximized-changed"),
   islandVisibilityChanged: event<boolean>("island-visibility-changed"),
   islandAction: event<IslandCommand>("island-action"),
+  miniVisibilityChanged: event<boolean>("mini-visibility-changed"),
   trayAction: event<string>("tray-action"),
   playerFullscreenChanged: event<boolean>("player-fullscreen-changed"),
 } as const;
