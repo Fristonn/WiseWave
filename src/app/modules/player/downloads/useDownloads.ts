@@ -89,6 +89,7 @@ export function useDownloads() {
       const item = savedDownload(source, result);
       setSaved((items) => [item, ...items.filter((savedTrack) => savedTrack.id !== track.id)]);
       setJobs((items) => items.filter((job) => job.track.id !== track.id));
+      try { show({ key: "download-complete", artwork: item.album_art_url, title: item.title, text: "saved for offline listening" }); } catch {}
       await refresh();
     }).catch(() => {
       if (completed) {

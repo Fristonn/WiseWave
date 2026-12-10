@@ -55,7 +55,7 @@ function SnackbarToast({ item, remove }: { item: SnackbarItem; remove: (slot: st
   useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
   const hasProgress = item.progress !== undefined;
   return <div className="snackbar-slot" onPointerDown={(event) => { if ((event.target as Element).closest("button")) return; startX.current = event.clientX; setDragging(true); event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={(event) => { if (startX.current !== null) setOffset(event.clientX - startX.current); }} onPointerUp={(event) => { if (startX.current === null) return; const moved = event.clientX - startX.current; startX.current = null; setDragging(false); if (Math.abs(moved) > event.currentTarget.offsetWidth * 0.4) dismiss(); else setOffset(0); }} onPointerCancel={() => { startX.current = null; setDragging(false); setOffset(0); }} style={{ transform: `translateX(${offset}px)`, opacity: Math.max(0, 1 - Math.abs(offset) / 320), transition: dragging ? "none" : "transform 150ms, opacity 150ms" }}>
-    <div className="snackbar" data-leaving={leaving || undefined} role="status" aria-live={item.duration === -2 ? "off" : "polite"}>
+    <div className="snackbar" data-titled={Boolean(item.title) || undefined} data-leaving={leaving || undefined} role="status" aria-live={item.duration === -2 ? "off" : "polite"}>
       {hasProgress && <ProgressBorder value={item.progress ?? null} accent={item.accent} />}
       {item.loading && <LoaderCircle className="snackbar-loader" size={18} aria-hidden="true" />}
       {item.artwork && <Artwork className="snackbar-artwork" src={item.artwork} size={40} />}

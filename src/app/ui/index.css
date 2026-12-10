@@ -11,6 +11,25 @@
   height: 48px;
 }
 
+.collection-downloads {
+  --download-art-size: 40px;
+  --download-title-gap: 12px;
+}
+
+.collection-downloads .col-title-header {
+  padding-inline-start: calc(var(--download-art-size) + var(--download-title-gap));
+}
+
+.collection-downloads .song-title-cell,
+.collection-downloads .downloads-job-live {
+  gap: var(--download-title-gap);
+}
+
+.collection-downloads .song-artwork-container {
+  width: var(--download-art-size);
+  height: var(--download-art-size);
+}
+
 .collection-downloads .collection-header {
   background: #0c0c0c;
 }
@@ -24,24 +43,39 @@
 .downloads-job {
   display: flex;
   align-items: center;
-  gap: 12px;
   padding: 10px 12px;
   color: #a4a4a4;
 }
 
-.downloads-job > .song-artwork-img {
-  width: 40px;
-  height: 40px;
-  flex: none;
+.downloads-job-live {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  align-items: center;
+  gap: 12px;
 }
 
-.downloads-job.is-downloading .song-artwork-img {
-  opacity: 0.55;
-  filter: grayscale(0.5);
+.downloads-job-detail {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  max-width: 248px;
+  gap: 6px;
 }
 
-.downloads-job.is-downloading .song-main-title {
-  color: #a4a4a4;
+.downloads-job-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.downloads-job-status {
+  color: #e2e2e2;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
 }
 
 .downloads-job-copy {
@@ -53,24 +87,19 @@
 
 /* download progress */
 .downloads-progress {
-  height: 3px;
+  height: 4px;
   width: 100%;
-  max-width: 180px;
   overflow: hidden;
-  border-radius: 2px;
-  background: #ffffff20;
-}
-
-.downloads-progress-line {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  border-radius: 999px;
+  background: #ffffff1c;
 }
 
 .downloads-progress-percent {
-  color: #a4a4a4;
+  min-width: 3ch;
+  color: #b8b8b8;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  text-align: end;
 }
 
 .downloads-job.collection-song-row {
@@ -2622,6 +2651,10 @@ html[data-motion="reduce"] :is(.library, .now-playing) {
   animation: snackbar-in 260ms cubic-bezier(.2, 0, 0, 1) backwards;
 }
 
+.snackbar[data-titled] {
+  max-width: min(440px, calc(100vw - 16px));
+}
+
 .snackbar[data-leaving] {
   animation: snackbar-out 200ms cubic-bezier(.4, 0, 1, 1) forwards;
 }
@@ -2634,6 +2667,7 @@ html[data-motion="reduce"] :is(.library, .now-playing) {
 
 .snackbar-titled-text {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
   min-width: 0;
   padding: 0;
@@ -2641,14 +2675,11 @@ html[data-motion="reduce"] :is(.library, .now-playing) {
   letter-spacing: normal;
 }
 
-.snackbar-title,
-.snackbar-detail {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .snackbar-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   color: #f5f5f5;
   font-size: 14px;
   font-weight: 700;
@@ -11532,12 +11563,15 @@ span.tooltip-trigger.mini-close-wrap {
   color: rgba(255, 255, 255, 1);
 }
 
-.song-menu button svg.song-menu-liked {
-  color: #ca5269;
+.song-menu button:not(:disabled) svg.song-menu-heart-icon {
+  color: #ef94aa;
 }
 
-.song-menu-list > button.song-menu-danger svg,
-.song-menu-submenu button.song-menu-danger svg {
+.song-menu button:not(:disabled) svg.song-menu-download-icon {
+  color: #64d98b;
+}
+
+.song-menu button:not(:disabled) svg.song-menu-delete-icon {
   color: #f3727a;
 }
 
