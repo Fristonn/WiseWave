@@ -2,8 +2,10 @@ package player
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -20,6 +22,7 @@ const (
 	audioUserAgent    = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 	audioReadIdle     = 8 * time.Second
 	audioRangeRetries = 2
+	audioRetryDelay   = 250 * time.Millisecond
 )
 
 func openResolvedAudio(ctx context.Context, client *http.Client, stream *innertube.ResolvedAudioStream) (*http.Response, error) {
@@ -44,8 +47,9 @@ func openAudioStream(ctx context.Context, client *http.Client, streamURL, userAg
 		_ = response.Body.Close()
 		return nil, fmt.Errorf("invalid audio range %q", response.Header.Get("Content-Range"))
 	}
+	rangeCtx, cancel := context.WithCancel(ctx)
 	response.Body = &audioRangeReader{
-		ctx: ctx, client: client, streamURL: streamURL, userAgent: userAgent,
+		ctx: rangeCtx, cancel: cancel, client: client, streamURL: streamURL, userAgent: userAgent,
 		body: response.Body, total: total, end: end,
 	}
 	response.ContentLength = total
@@ -134,6 +138,7 @@ func isUMPResponse(response *http.Response) bool {
 
 type audioRangeReader struct {
 	ctx       context.Context
+	cancel    context.CancelFunc
 	client    *http.Client
 	streamURL string
 	userAgent string
@@ -141,6 +146,7 @@ type audioRangeReader struct {
 	body      io.ReadCloser
 	total     int64
 	offset    int64
+	bodyStart int64
 	end       int64
 	emptyRead int
 	retries   int
@@ -163,8 +169,15 @@ func (r *audioRangeReader) Read(buffer []byte) (int, error) {
 		}
 		body := r.currentBody()
 		if body == nil {
-			if err := r.openNext(); err != nil {
-				return 0, err
+			retryable, err := r.openNext()
+			if err != nil {
+				if !retryable {
+					return 0, err
+				}
+				if err := r.retry(err); err != nil {
+					return 0, err
+				}
+				continue
 			}
 			body = r.currentBody()
 		}
@@ -183,60 +196,89 @@ func (r *audioRangeReader) Read(buffer []byte) (int, error) {
 			r.emptyRead = 0
 			r.retries = 0
 		}
+		if n == 0 && err == nil {
+			r.emptyRead++
+			if r.emptyRead >= 100 {
+				err = io.ErrNoProgress
+			}
+		}
 		if r.offset > r.end || err != nil {
 			r.clearBody(body)
-		}
-		if err != nil && r.offset <= r.end {
-			if r.ctx.Err() != nil || r.closed.Load() || r.retries >= audioRangeRetries {
-				if err == io.EOF {
-					err = io.ErrUnexpectedEOF
-				}
-				return n, err
-			}
-			r.retries++
+			r.emptyRead = 0
 		}
 		if n > 0 {
 			return n, nil
 		}
-		if err != nil {
-			continue
-		}
-		r.emptyRead++
-		if r.emptyRead >= 100 {
-			return 0, io.ErrNoProgress
+		if err != nil && r.offset == r.bodyStart {
+			if errors.Is(err, io.EOF) {
+				err = io.ErrUnexpectedEOF
+			}
+			if err := r.retry(err); err != nil {
+				return 0, err
+			}
 		}
 	}
 }
 
-func (r *audioRangeReader) openNext() error {
+func (r *audioRangeReader) retry(cause error) error {
+	if err := r.ctx.Err(); err != nil {
+		return err
+	}
+	if r.retries >= audioRangeRetries {
+		return cause
+	}
+	r.retries++
+	timer := time.NewTimer(audioRetryDelay * time.Duration(r.retries))
+	defer timer.Stop()
+	select {
+	case <-r.ctx.Done():
+		return r.ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func (r *audioRangeReader) openNext() (bool, error) {
 	start := r.offset
 	requestedEnd := min(start+audioRangeSize-1, r.total-1)
 	response, err := audioRangeRequest(r.ctx, r.client, r.streamURL, r.userAgent, start, true)
 	if err != nil {
-		return err
+		var requestError *url.Error
+		cause := err
+		if errors.As(err, &requestError) {
+			cause = requestError.Err
+		}
+		var networkError net.Error
+		retryable := errors.As(cause, &networkError) || errors.Is(cause, io.EOF) || errors.Is(cause, io.ErrUnexpectedEOF)
+		return retryable, err
 	}
 	if response.StatusCode != http.StatusPartialContent {
 		_ = response.Body.Close()
-		return fmt.Errorf("audio range returned HTTP %d", response.StatusCode)
+		status := response.StatusCode
+		retryable := status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status == http.StatusInternalServerError ||
+			status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
+		return retryable, fmt.Errorf("audio range returned HTTP %d", status)
 	}
 	actualStart, end, total, ok := parseAudioContentRange(response.Header.Get("Content-Range"), r.streamURL)
 	if !ok || actualStart != start || end > requestedEnd || total != r.total {
 		_ = response.Body.Close()
-		return fmt.Errorf("invalid audio range %q", response.Header.Get("Content-Range"))
+		return false, fmt.Errorf("invalid audio range %q", response.Header.Get("Content-Range"))
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.closed.Load() {
 		_ = response.Body.Close()
-		return io.ErrClosedPipe
+		return false, io.ErrClosedPipe
 	}
 	r.body = response.Body
+	r.bodyStart = start
 	r.end = end
-	return nil
+	return false, nil
 }
 
 func (r *audioRangeReader) Close() error {
 	r.closed.Store(true)
+	r.cancel()
 	r.mu.Lock()
 	body := r.body
 	r.mu.Unlock()
