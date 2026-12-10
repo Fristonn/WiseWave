@@ -82,6 +82,7 @@ func (client *MusicClient) SearchPage(ctx context.Context, query, params, contin
 	if err != nil {
 		return nil, err
 	}
+	client.enrichSearchMetadata(ctx, result, continuation == "" && params != songSearchParams)
 	page := &SearchPage{Top: searchEntry(result.TopResult), Filters: result.Filters, Continuation: result.ContinuationToken}
 	seen := make(map[string]bool)
 	for _, section := range result.Sections {
@@ -219,15 +220,30 @@ func searchTrack(item MusicItem) models.Track {
 }
 
 func (client *MusicClient) TrackByVideoID(ctx context.Context, id string) (*models.Track, error) {
-	result, err := client.GetUpNext(ctx, UpNextOptions{VideoID: id})
-	if err != nil {
-		return nil, err
-	}
-	for _, item := range result.Items {
-		if item.VideoID == id && item.Title != "" {
-			track := searchTrack(item)
+	var exact MusicItem
+	if searchMetadataVideoID.MatchString(id) {
+		exact = client.exactSearchTracks(ctx, []string{id})[id]
+		if exact.Title != "" && !searchTrackNeedsMetadata(exact) {
+			track := searchTrack(exact)
 			return &track, nil
 		}
+	}
+	result, err := client.GetUpNext(ctx, UpNextOptions{VideoID: id})
+	if err == nil {
+		for _, item := range result.Items {
+			if item.VideoID == id && item.Title != "" {
+				item = mergeSearchTrackMetadata(searchTrackMetadata(item), exact)
+				track := searchTrack(item)
+				return &track, nil
+			}
+		}
+	}
+	if exact.Title != "" {
+		track := searchTrack(exact)
+		return &track, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	return nil, errors.New("youtube: requested track was not found")
 }

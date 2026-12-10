@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Check, ListMusic, Play } from "lucide-react";
-import { Music, type SearchEntry, type SearchPage, type Track } from "../../../mygo";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { Check, ChevronDown, ListMusic, Play } from "lucide-react";
+import { Music, type SearchEntry, type SearchGroup, type SearchPage, type Track } from "../../../mygo";
 import { Artwork } from "../../../shared/ui/Artwork";
 import { PlayingSpectrum } from "../../../shared/ui/PlayingSpectrum";
 import { MarqueeText } from "../../../shared/ui/MarqueeText";
@@ -9,7 +9,7 @@ import { trackDurationLabel } from "../shared/trackDuration";
 import { useSongMenu } from "../shared/SongMenu";
 import { PlayerAlert } from "../shared/PlayerAlert";
 import { SearchSkeleton } from "./SearchSkeleton";
-import { SearchTrackMetadata } from "./SearchTrackMetadata";
+import { searchSubtitle, SearchTrackMetadata } from "./SearchTrackMetadata";
 import { loadSearchPage, peekSearchPage, searchPageKey } from "./searchCache";
 
 interface SearchResultsProps {
@@ -26,14 +26,58 @@ interface SearchResultsProps {
 
 type LoadedPage = { key: string; page: SearchPage | null; error: string };
 
+const searchSectionLabels = {
+  tracks: "Tracks",
+  albums: "Albums",
+  artists: "Artists",
+  playlists: "Playlists",
+  podcasts: "Podcasts",
+  other: "Other results",
+} as const;
+
+type SearchSection = keyof typeof searchSectionLabels;
+
+function searchSection(entry: SearchEntry): SearchSection {
+  if (entry.kind === "artist") return "artists";
+  if (entry.kind === "playlist") return "playlists";
+  if (entry.kind === "album") return "albums";
+  if (entry.kind === "podcast" || entry.kind === "episode") return "podcasts";
+  if (entry.track || entry.kind === "track" || entry.kind === "video") return "tracks";
+  return "other";
+}
+
+function searchEntryKey(entry: SearchEntry) {
+  const section = searchSection(entry);
+  return JSON.stringify([section, section === "other" ? entry.kind : "", entry.track?.id || entry.id]);
+}
+
+function groupSearchResults(groups: SearchGroup[], top?: SearchEntry) {
+  const sections: Record<SearchSection, SearchEntry[]> = {
+    tracks: [], albums: [], artists: [], playlists: [], podcasts: [], other: [],
+  };
+  const seen = new Set(top ? [searchEntryKey(top)] : []);
+  for (const group of groups) {
+    for (const entry of group.items) {
+      const key = searchEntryKey(entry);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      sections[searchSection(entry)].push(entry);
+    }
+  }
+  return (Object.keys(sections) as SearchSection[])
+    .filter((section) => sections[section].length > 0)
+    .map((section) => ({ id: section, title: searchSectionLabels[section], items: sections[section] }));
+}
+
 function appendSearchPage(page: SearchPage, next: SearchPage): SearchPage {
   const groups = [...(page.groups || [])];
-  const seen = new Set(groups.flatMap((group) => group.items.map((item) => item.id)));
-  if (page.top) seen.add(page.top.id);
+  const seen = new Set(groups.flatMap((group) => group.items.map(searchEntryKey)));
+  if (page.top) seen.add(searchEntryKey(page.top));
   for (const group of next.groups || []) {
     const items = group.items.filter((item) => {
-      if (seen.has(item.id)) return false;
-      seen.add(item.id);
+      const key = searchEntryKey(item);
+      if (seen.has(key)) return false;
+      seen.add(key);
       return true;
     });
     if (!items.length) continue;
@@ -52,6 +96,9 @@ export function SearchResults({ query, params, onCategory, current, playing = fa
   const [loaded, setLoaded] = useState<LoadedPage | null>(null);
   const [unfiltered, setUnfiltered] = useState<LoadedPage | null>(null);
   const [loadingMore, setLoadingMore] = useState("");
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const filterRef = useRef<HTMLDivElement>(null);
+  const filterButtonRef = useRef<HTMLButtonElement>(null);
   const key = searchPageKey(query, params);
   const currentKey = useRef("");
   currentKey.current = key;
@@ -63,7 +110,6 @@ export function SearchResults({ query, params, onCategory, current, playing = fa
   const filters = [{ label: "All", params: "" }, ...(base?.filters || page?.filters || []).filter((filter) => filter.label && filter.params)];
 
   useEffect(() => {
-    if (peekSearchPage(query, params)) return;
     let active = true;
     void loadSearchPage(query, params).then((page) => {
       if (active) setLoaded({ key, page, error: "" });
@@ -74,7 +120,7 @@ export function SearchResults({ query, params, onCategory, current, playing = fa
   }, [query, params, key]);
 
   useEffect(() => {
-    if (!params || peekSearchPage(query, "")) return;
+    if (!params) return;
     let active = true;
     void loadSearchPage(query, "").then((page) => {
       if (active) setUnfiltered({ key: baseKey, page, error: "" });
@@ -82,17 +128,38 @@ export function SearchResults({ query, params, onCategory, current, playing = fa
     return () => { active = false; };
   }, [query, params, baseKey]);
 
-  const groups = page?.groups || [];
+  useEffect(() => {
+    if (!filtersOpen) return;
+    const dismiss = (event: PointerEvent) => {
+      if (!filterRef.current?.contains(event.target as Node)) setFiltersOpen(false);
+    };
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setFiltersOpen(false);
+      filterButtonRef.current?.focus();
+    };
+    window.addEventListener("pointerdown", dismiss);
+    window.addEventListener("keydown", escape);
+    return () => {
+      window.removeEventListener("pointerdown", dismiss);
+      window.removeEventListener("keydown", escape);
+    };
+  }, [filtersOpen]);
+
   const top = page?.top;
-  const tracks: Track[] = [];
-  const seenTracks = new Set<string>();
-  for (const entry of [top, ...groups.flatMap((group) => group.items)]) {
-    const track = entry?.track;
-    if (track && !seenTracks.has(track.id)) {
-      seenTracks.add(track.id);
+  const groups = useMemo(() => groupSearchResults(page?.groups || [], top), [page?.groups, top]);
+  const tracks = useMemo(() => {
+    const tracks: Track[] = [];
+    const seen = new Set<string>();
+    const add = (track?: Track) => {
+      if (!track || seen.has(track.id)) return;
+      seen.add(track.id);
       tracks.push(track);
-    }
-  }
+    };
+    add(top?.track);
+    for (const group of groups) for (const entry of group.items) add(entry.track);
+    return tracks;
+  }, [groups, top]);
 
   const loadMore = () => {
     const continuation = page?.continuation;
@@ -120,7 +187,9 @@ export function SearchResults({ query, params, onCategory, current, playing = fa
   };
   const renderEntry = (entry: SearchEntry, best: boolean) => {
     const track = entry.track;
-    const subtitle = track ? <SearchTrackMetadata track={track} subtitle={entry.subtitle} onArtist={onArtist} /> : entry.subtitle;
+    const subtitle = track && entry.kind !== "episode"
+      ? <SearchTrackMetadata track={track} subtitle={entry.subtitle} onArtist={onArtist} hideCounts />
+      : searchSubtitle(entry.subtitle, entry.kind);
     const playable = Boolean(track);
     const active = Boolean(track && current?.id === track.id);
     const action = playable ? `Play ${entry.title}` : `Open ${entry.title}`;
@@ -151,7 +220,7 @@ export function SearchResults({ query, params, onCategory, current, playing = fa
               <span className="search-track-title song-menu-title" onContextMenu={(event) => openSongMenu(event, track)}><span className="explicit-title"><ExplicitBadge explicit={track.is_explicit} /><MarqueeText>{entry.title}</MarqueeText></span></span>
               <span className="search-track-artist"><MarqueeText>{subtitle}</MarqueeText></span>
             </div>
-            <span className="search-track-duration">{trackDurationLabel(track)}</span>
+            <span className="search-track-duration">{trackDurationLabel(track, "")}</span>
           </div>
         </div>
       );
@@ -165,7 +234,7 @@ export function SearchResults({ query, params, onCategory, current, playing = fa
         </div>
         <div className="search-catalog-details">
           <span className="search-catalog-title"><MarqueeText>{entry.title}</MarqueeText></span>
-          <span className="search-catalog-subtitle">{subtitle}</span>
+          {subtitle && <span className="search-catalog-subtitle">{subtitle}</span>}
         </div>
       </div>
     );
@@ -173,25 +242,34 @@ export function SearchResults({ query, params, onCategory, current, playing = fa
 
   return (
     <div className="search-results-page">
-      <div className="search-chips-row">
-        {filters.map((filter) => {
-          const filterParams = filter.params || "";
-          return <button key={filterParams} type="button" className={`search-chip${params === filterParams ? " active" : ""}`} aria-pressed={params === filterParams} onClick={() => onCategory(filterParams)}><Check size={14} className="search-chip-check" aria-hidden="true" /><span>{filter.label}</span></button>;
-        })}
+      <div className="search-results-header">
+        <h3 className="search-section-title">{page?.top ? "Best match" : "Search results"}</h3>
+        <div className="search-filter" ref={filterRef}>
+          <button ref={filterButtonRef} type="button" className="search-filter-trigger" aria-label="Search category" aria-expanded={filtersOpen} aria-controls="search-filter-options" onClick={() => setFiltersOpen((open) => !open)}>
+            <span>{filters.find((filter) => (filter.params || "") === params)?.label || "All"}</span><ChevronDown size={15} className={filtersOpen ? "open" : ""} />
+          </button>
+          {filtersOpen && <div id="search-filter-options" className="search-filter-menu dropdown-surface player-scroll" role="group" aria-label="Search category">
+            {filters.map((filter) => {
+              const filterParams = filter.params || "";
+              const selected = params === filterParams;
+              return <button key={filterParams} type="button" className="search-filter-option" aria-pressed={selected} onClick={() => { onCategory(filterParams); setFiltersOpen(false); filterButtonRef.current?.focus(); }}><span>{filter.label}</span>{selected && <Check size={15} aria-hidden="true" />}</button>;
+            })}
+          </div>}
+        </div>
       </div>
       <PlayerAlert message={error} onDismiss={() => {}} />
       {!page && !error ? <SearchSkeleton /> : null}
       {page && !top && groups.length === 0 && !error ? <div className="search-results-empty"><h3>no matches</h3><p>Try a different track, artist, album or playlist.</p></div> : null}
       {page && (
         <div className="search-results-content">
-          {top && <div className="search-section"><h3 className="search-section-title">Best match</h3>{renderEntry(top, true)}</div>}
-          {groups.map((group, index) => (
-            <div className="search-section" key={`${group.title}-${index}`}>
-              {group.title && <h3 className="search-section-title">{group.title}</h3>}
+          {top && <div className="search-section">{renderEntry(top, true)}</div>}
+          {groups.map((group) => (
+            <section className="search-section" key={group.id} aria-labelledby={`search-section-${group.id}`}>
+              <h3 className="search-section-title" id={`search-section-${group.id}`}>{group.title}</h3>
               <div className="search-catalog-list">
-                {group.items.map((entry, row) => <div key={`${entry.id}-${row}`}>{renderEntry(entry, false)}</div>)}
+                {group.items.map((entry) => <div key={searchEntryKey(entry)}>{renderEntry(entry, false)}</div>)}
               </div>
-            </div>
+            </section>
           ))}
           {page.continuation && <button type="button" className="search-chip" disabled={loadingMore === key} onClick={loadMore}>{loadingMore === key ? "loading..." : "Load more"}</button>}
         </div>
