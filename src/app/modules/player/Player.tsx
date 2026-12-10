@@ -407,8 +407,8 @@ export function Player() {
     {settingsOpen && <Suspense fallback={null}><Settings onClose={() => setSettingsOpen(false)} onClearHistory={music.clearHistory} autoplay={music.autoplay} onAutoplay={music.setAutoplay} repeat={music.repeat} onRepeat={music.setRepeat} discordEnabled={music.discordEnabled} discordAlbumName={music.discordAlbumName} onDiscordEnabled={music.toggleDiscord} privateListening={music.privateListening} track={music.track} position={music.position} duration={music.duration} onImportSpotify={(result) => library.importCollection({ liked: Boolean(result?.liked), sourceId: result?.source_id || "", title: result?.title || "", cover: result?.cover_url || "", tracks: result?.tracks || [] })} onImportYouTube={(result) => library.importCollection({ provider: "youtube", liked: Boolean(result?.liked), sourceId: result?.source_id || "", title: result?.title || "", cover: result?.cover_url || "", tracks: result?.tracks || [] })} /></Suspense>}
     {shortcutsOpen && <Shortcuts close={() => setShortcutsOpen(false)} />}
     {welcomeOpen && <Welcome close={() => setWelcomeOpen(false)} />}
-    <PlayerAlert message={downloads.error} onDismiss={downloads.clearError} />
-    <PlayerAlert message={music.error || library.error} onDismiss={() => { music.setError(""); library.clearError(); }} />
+    <PlayerAlert reportSource="downloads" message={downloads.error} onDismiss={downloads.clearError} />
+    <PlayerAlert reportSource={music.error ? "player" : "library"} message={music.error || library.error} onDismiss={() => { music.setError(""); library.clearError(); }} />
     <PlayerBar onFullscreen={openFullscreen} music={music} lyricsOpen={lyricsOpen} queueOpen={queueOpen} miniOpen={miniOpen} onLyrics={toggleLyrics} onQueue={() => setQueueOpen(!queueOpen)} onCloseQueue={() => setQueueOpen(false)} onMini={toggleMini} onMiniIntent={warmMini} onArtist={openArtist} onArtwork={() => setMediaViewer(true)} liked={isLiked} onLike={() => { if (music.track) library.toggleLike(music.track); }} />
   </PlayerSurface></></SongMenuProvider></PlaylistMenuProvider>;
 }

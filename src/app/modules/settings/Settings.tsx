@@ -1,13 +1,14 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from "react";
 import { isMyGo } from "mygo-runtime";
-import { Discord, Playback, TrayControl, events, type DiscordProfile, type SpotifyImportResult, type YouTubeImportResult, type Track } from "../../mygo";
+import { Discord, ErrorReports, Playback, TrayControl, events, type DiscordProfile, type SpotifyImportResult, type YouTubeImportResult, type Track } from "../../mygo";
 import { preferredArtworkURL } from "../../shared/ui/Artwork";
 import { Classic } from "../../shared/ui/Classic";
 import { MarqueeText } from "../../shared/ui/MarqueeText";
 import { PlayerAlert } from "../player/shared/PlayerAlert";
 import { clearSearchHistory } from "../player/search/SearchBox";
+import { reportUIError } from "../../shared/errorReports";
 import { useSnackbar } from "../../shared/ui/Snackbar";
-import { AudioLines, BookOpen, Check, ChevronLeft, ChevronRight, CircleHelp, ExternalLink, LockKeyhole, Mic2, Palette, RefreshCw, Search, X } from "lucide-react";
+import { AudioLines, BookOpen, Check, ChevronLeft, ChevronRight, CircleHelp, ExternalLink, FolderOpen, LockKeyhole, Mic2, Palette, RefreshCw, Search, X } from "lucide-react";
 import { appVersion } from "../../version";
 import appIcon from "../../../../resources/images/icon.png";
 import lyricsLicense from "../../../../resources/licenses/accompanist-lyrics-license.txt?raw";
@@ -430,6 +431,7 @@ export function Settings({
 
   const showSnackbar = useSnackbar();
   const [openingUpdater, setOpeningUpdater] = useState(false);
+  const [openingErrorLogs, setOpeningErrorLogs] = useState(false);
   const [updateStatus, setUpdateStatus] = useState("");
   const updateRequest = useRef<Promise<string> | null>(null);
   const canCheckForUpdates = isMyGo();
@@ -464,6 +466,18 @@ export function Settings({
       showSnackbar({ text: "couldn't open the update window" });
     } finally {
       setOpeningUpdater(false);
+    }
+  };
+
+  const openErrorLogs = async () => {
+    setOpeningErrorLogs(true);
+    try {
+      await ErrorReports.openFolder();
+    } catch {
+      reportUIError("settings", "couldn't open the error logs folder");
+      showSnackbar({ text: "couldn't open the error logs folder" });
+    } finally {
+      setOpeningErrorLogs(false);
     }
   };
 
@@ -887,6 +901,7 @@ export function Settings({
                     {openingUpdater ? <Classic aria-hidden="true" /> : <><RefreshCw size={16} aria-hidden="true" />Check for updates</>}
                   </button>
                 </section>
+                <button type="button" disabled={!canCheckForUpdates || openingErrorLogs} aria-busy={openingErrorLogs} onClick={() => void openErrorLogs()}><FolderOpen size={21} aria-hidden="true" /><span><strong>View error logs</strong><small>Find out what went wrong, with details saved on this device.</small></span><ChevronRight size={19} aria-hidden="true" /></button>
                 <button type="button" data-about-focus onClick={() => openAboutPage("licenses")}><BookOpen size={21} /><span><strong>Open source licenses</strong><small>Licenses and notices for included components</small></span><ChevronRight size={19} /></button>
               </div>
             </div>

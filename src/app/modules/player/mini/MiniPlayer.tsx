@@ -490,7 +490,7 @@ export function MiniPlayer() {
             />
           </div>
 
-          <PlayerAlert message={error} onDismiss={() => setError("")} />
+          <PlayerAlert reportSource="mini_player" message={error} onDismiss={() => setError("")} />
         </div>
       </div>
     </main>

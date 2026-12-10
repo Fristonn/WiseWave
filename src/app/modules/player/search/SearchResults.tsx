@@ -257,7 +257,7 @@ export function SearchResults({ query, params, onCategory, current, playing = fa
           </div>}
         </div>
       </div>
-      <PlayerAlert message={error} onDismiss={() => {}} />
+      <PlayerAlert reportSource="search" message={error} onDismiss={() => {}} />
       {!page && !error ? <SearchSkeleton /> : null}
       {page && !top && groups.length === 0 && !error ? <div className="search-results-empty"><h3>no matches</h3><p>Try a different track, artist, album or playlist.</p></div> : null}
       {page && (

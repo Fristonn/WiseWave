@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import splashLogo from "../../resources/splash.svg";
 import staticLogo from "../../resources/images/icon.png";
 import { applyZoom, readZoom, setZoom, stepZoom, syncZoom } from "./shared/zoom";
+import { installRuntimeErrorReports } from "./shared/errorReports";
 import { SnackbarProvider } from "./shared/ui/Snackbar";
 import { AccountImportNotifications } from "./modules/accounts/shared/ImportProgress";
 import { events, TrayControl } from "./mygo";
@@ -12,6 +13,7 @@ const Player = lazy(() => import("./modules/player/Player").then((module) => ({ 
 const MiniPlayer = lazy(() => import("./modules/player/mini/MiniPlayer").then((module) => ({ default: module.MiniPlayer })));
 const surface = new URLSearchParams(window.location.search).get("view");
 document.documentElement.dataset.surface = surface || "main";
+installRuntimeErrorReports(surface === "mini" ? "mini_player" : "main_window");
 
 let performanceMode = false;
 let mainWindowVisible: boolean | undefined;

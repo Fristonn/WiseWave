@@ -562,7 +562,7 @@ export function SearchBox({
                     </button>
                   </div>;
                 })}
-                <PlayerAlert message={!isSearching && hasFailed ? (linkedTrack ? "couldn't play this song" : playlistID ? "couldn't load this playlist" : isLink ? "couldn't open this song link" : "couldn't search right now. try again") : ""} onDismiss={() => {}} />
+                <PlayerAlert reportSource="search" message={!isSearching && hasFailed ? (linkedTrack ? "couldn't play this song" : playlistID ? "couldn't load this playlist" : isLink ? "couldn't open this song link" : "couldn't search right now. try again") : ""} onDismiss={() => {}} />
                 {!isSearching && !suggestionItems.length && !artistItems.length && !previewItems.length && !playlistItems.length && !albumItems.length && (
                   !hasFailed && <p className="search-dropdown-message">no results found</p>
                 )}

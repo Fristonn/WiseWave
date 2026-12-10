@@ -286,7 +286,7 @@ export function SpotifyConnection({onImportSpotify}:{onImportSpotify?:(result:Sp
                 <button type="button" className="account-sync-close" aria-label="Close" onClick={closeSpotifyModal}>
                   <X size={18} />
                 </button>
-                <PlayerAlert message={feedbackText(spotifySync.error || "couldn't sync your spotify library")} onDismiss={() => {}} />
+                <PlayerAlert reportSource="accounts" message={feedbackText(spotifySync.error || "couldn't sync your spotify library")} onDismiss={() => {}} />
                 <button
                   type="button"
                   className="settings-btn"

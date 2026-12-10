@@ -49,7 +49,7 @@ export function CatalogCollection({ kind, id, onBack, onPlay, onArtist, current 
   };
   if (!collection) return <div className="artist-page artist-page-status">
     <button className="mix-back" type="button" onClick={onBack}><ArrowLeft size={18} /> Back</button>
-    {error ? <><PlayerAlert message={error} onDismiss={() => {}} action={{ label: "retry", onClick: () => setRetry((value) => value + 1) }} /><button className="artist-secondary" type="button" onClick={() => setRetry((value) => value + 1)}>try again</button></> : <p className="feed-message loading-state" role="status"><Classic />loading {kind}...</p>}
+    {error ? <><PlayerAlert reportSource="catalog" message={error} onDismiss={() => {}} action={{ label: "retry", onClick: () => setRetry((value) => value + 1) }} /><button className="artist-secondary" type="button" onClick={() => setRetry((value) => value + 1)}>try again</button></> : <p className="feed-message loading-state" role="status"><Classic />loading {kind}...</p>}
   </div>;
   return <div className={`album-page catalog-collection catalog-collection-${kind}`}>
     <header className="album-hero" onContextMenu={onCollectionMenu}>

@@ -342,7 +342,7 @@ export default function NativeLyricsRenderer({
       <div className="native-lyrics-host" ref={hostRef} />
       {failed && (
         <div className="native-lyrics-error">
-          <PlayerAlert message="couldn't load the lyrics. try again" onDismiss={() => {}} />
+          <PlayerAlert reportSource="lyrics" message="couldn't load the lyrics. try again" onDismiss={() => {}} />
           <button type="button" onClick={() => setRetry((value) => value + 1)}>
             try again
           </button>

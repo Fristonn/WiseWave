@@ -147,7 +147,7 @@ export function Artist({ id, name, onBack, onPlay, onArtist, onAlbum, current = 
 
   if (loading || error || !artist) return <div className="artist-page artist-page-status">
     {backButton}
-    {loading ? <p className="feed-message loading-state" role="status"><Classic />loading artist…</p> : <><PlayerAlert message={error} onDismiss={() => {}} action={{ label: "retry", onClick: () => setRetry((value) => value + 1) }} /><button className="artist-secondary" type="button" onClick={() => setRetry((value) => value + 1)}>try again</button></>}
+    {loading ? <p className="feed-message loading-state" role="status"><Classic />loading artist…</p> : <><PlayerAlert reportSource="catalog" message={error} onDismiss={() => {}} action={{ label: "retry", onClick: () => setRetry((value) => value + 1) }} /><button className="artist-secondary" type="button" onClick={() => setRetry((value) => value + 1)}>try again</button></>}
   </div>;
 
   return <div className="artist-page">
@@ -162,7 +162,7 @@ export function Artist({ id, name, onBack, onPlay, onArtist, onAlbum, current = 
           <button type="button" disabled={!tracks.length} onClick={shuffle}><Shuffle size={21} />Shuffle</button>
           <button type="button" disabled={!tracks.length || mixLoading} aria-busy={mixLoading} onClick={() => { void startMix(); }}>{mixLoading ? <Classic /> : <Radio size={21} />}Mix</button>
         </div>
-        <PlayerAlert message={mixError} onDismiss={() => setMixError("")} />
+        <PlayerAlert reportSource="catalog" message={mixError} onDismiss={() => setMixError("")} />
       </div>
     </header>
     <div className="artist-catalog">

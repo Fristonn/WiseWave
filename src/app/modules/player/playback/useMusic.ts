@@ -1,3 +1,4 @@
+import { setPrivateErrorReports } from "../../../shared/errorReports";
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Discord, MediaSession, Music, Playback, TrayControl, events, type DiscordState, type Line, type MediaSessionState, type PlaybackState, type Record as LyricsRecord, type Track } from "../../../mygo";
 import { artworkURL } from "../../../shared/ui/Artwork";
@@ -226,12 +227,14 @@ export function useMusic(liked: Track[], saved: Track[]) {
     catch { return false; }
   });
   const privateListeningRef = useRef(privateListening);
+  useEffect(() => { setPrivateErrorReports(privateListeningRef.current); }, []);
   const recentSampleBoundary = useRef(false);
   const discordSync = useRef<Promise<void>>(Promise.resolve());
   const discordVersion = useRef(0);
   const togglePrivateListening = () => {
     const next = !privateListeningRef.current;
     privateListeningRef.current = next;
+    setPrivateErrorReports(next);
     recentSampleBoundary.current = true;
     ++discordVersion.current;
     setPrivateListening(next);
