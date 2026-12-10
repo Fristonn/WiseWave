@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
+import type { PlaybackState } from "../../../mygo";
 import { paintSeekWave } from "./ProgressStylePreview";
 import { readProgressStyle, type ProgressStyle } from "./progressStyle";
+
+export function bufferedThrough(state: PlaybackState | null, trackId: string | undefined) {
+  if (!trackId || state?.track_id !== trackId || !Number.isFinite(state.position) ||
+      !Number.isFinite(state.buffer_ahead) || state.buffer_ahead <= 0) return 0;
+  return Math.max(0, state.position) + state.buffer_ahead;
+}
 
 export function PlayerSlider({
   animateValue = false,
   bufferedValue = 0,
+  buffering = false,
   className = "",
   disabled = false,
   dimWhenDisabled = true,
@@ -21,6 +29,7 @@ export function PlayerSlider({
 }: {
   animateValue?: boolean;
   bufferedValue?: number;
+  buffering?: boolean;
   className?: string;
   disabled?: boolean;
   dimWhenDisabled?: boolean;
@@ -133,13 +142,13 @@ export function PlayerSlider({
       aria-valuemax={Math.round(max)}
       aria-valuemin={0}
       aria-valuenow={Math.round(value)}
-      aria-valuetext={tooltip?.(value)}
+      aria-valuetext={buffering ? `${tooltip?.(value) ?? Math.round(value)}, buffering` : tooltip?.(value)}
       className={`player-slider${style ? ` seek-style-${style.toLowerCase()}` : ""} ${disabled && dimWhenDisabled ? "slider-disabled" : ""} ${animateValue && !dragging ? "slider-animate" : ""} ${className}`}
       data-progress-style={style || undefined}
       data-dragging={dragging || undefined}
       ref={ref}
       role="slider"
-      style={{ "--slider-progress": `${percentage}%` } as CSSProperties}
+      style={{ "--slider-progress": `${percentage}%`, "--slider-buffered": `${bufferPercentage}%` } as CSSProperties}
       tabIndex={disabled ? -1 : 0}
       onKeyDown={(event) => {
         if (disabled || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || (event.key !== "ArrowRight" && event.key !== "ArrowLeft")) return;
@@ -196,6 +205,7 @@ export function PlayerSlider({
           <div className="slider-fill" style={{ width: `${percentage}%` }} />
         </div>
       )}
+      {buffering && <span className="slider-buffer-wait" aria-hidden="true" />}
       {!wavy && <span className="slider-thumb" style={{ left: `${percentage}%`, opacity: dragging ? 1 : undefined }} />}
       {tooltip && !disabled && (
         <span

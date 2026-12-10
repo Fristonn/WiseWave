@@ -755,7 +755,11 @@ func (p *Playback) State() PlaybackState {
 	}
 	aacBuffering := false
 	if decoder, ok := p.decoder.(*aacDecoder); ok {
-		bufferAhead = decoder.BufferAhead(p.bitrate)
+		if decoder.mp4 != nil {
+			bufferAhead = max(0, duration-pos)
+		} else {
+			bufferAhead = decoder.BufferAhead(p.bitrate)
+		}
 		aacBuffering = decoder.waiting.Load()
 	}
 	playing := p.player.Playing()

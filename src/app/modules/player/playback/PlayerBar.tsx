@@ -1,6 +1,6 @@
 import { ExplicitBadge } from "../shared/ExplicitBadge";
 import { useEffect, useRef, useState } from "react";
-import { PlayerSlider } from "./PlayerSlider";
+import { bufferedThrough, PlayerSlider } from "./PlayerSlider";
 import { Heart, Maximize, ListMusic, Mic2, PictureInPicture2, Play, Volume1, Volume2, VolumeX } from "lucide-react";
 import { ListCollapseIcon, NextIcon, PauseIcon, PlayIcon, PreviousIcon, RepeatIcon, ShuffleIcon } from "../../../shared/ui/icons";
 import { IconButton } from "../../../shared/ui/IconButton";
@@ -165,7 +165,8 @@ export function PlayerBar({
   const volume = volumePreview ?? (music.muted ? 0 : music.volume);
   const controllable = Boolean(music.track);
   const playbackActive = music.playing && !music.trackLoading;
-  const timelineLoading = music.trackLoading || music.buffering;
+  const timelineLoading = music.trackLoading;
+  const buffering = !timelineLoading && music.playing && music.buffering;
   const VolumeIcon = music.muted || volume === 0 ? VolumeX : volume < 50 ? Volume1 : Volume2;
   const volumeLabel = music.muted || volume === 0 ? "Unmute" : "Mute";
   const repeatLabel = music.repeatMode === "track" ? "Repeat one" : music.repeatMode === "queue" ? "Repeat all" : "Repeat off";
@@ -349,20 +350,17 @@ export function PlayerBar({
             {controllable ? time(position) : "-:--"}
           </span>
           {timelineLoading ? (
-            <span className="player-loading-timeline" role="status" aria-label={music.trackLoading ? "loading selected song" : "Buffering song"} />
+            <span className="player-loading-timeline" role="status" aria-label="loading selected song" />
           ) : (
             <PlayerSlider
               animateValue
-              bufferedValue={
-                music.playbackState && music.playbackState.track_id === music.track?.id
-                  ? music.playbackState.position + music.playbackState.buffer_ahead
-                  : 0
-              }
+              bufferedValue={bufferedThrough(music.playbackState, music.track?.id)}
+              buffering={buffering}
               className="seek-slider"
               disabled={!controllable || music.trackLoading}
               label="Seek"
               max={music.duration || 1}
-              playing={music.playing}
+              playing={music.playing && !buffering}
               progressStyle={progressStyle}
               value={Math.min(position, music.duration || 1)}
               onChange={(value) => {

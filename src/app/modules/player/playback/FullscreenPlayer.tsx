@@ -6,7 +6,7 @@ import { Heart, Volume1, Volume2, VolumeX, Minimize } from "lucide-react";
 import { Artwork, artworkURL, loadedArtworkSource } from "../../../shared/ui/Artwork";
 import { MarqueeText } from "../../../shared/ui/MarqueeText";
 import { Lyrics } from "../lyric-view/Lyrics";
-import { PlayerSlider } from "./PlayerSlider";
+import { bufferedThrough, PlayerSlider } from "./PlayerSlider";
 import type { useMusic } from "./useMusic";
 
 function time(seconds: number) {
@@ -145,7 +145,10 @@ export function FullscreenPlayer({ music, onClose, liked, onLike }: { music: Ret
       <div className="fullscreen-player-details">
         <div className="fullscreen-player-heading"><div><h1><MarqueeText>{track.title}</MarqueeText></h1><p><MarqueeText>{track.artist}</MarqueeText></p></div><button className="fullscreen-player-like" type="button" aria-label={liked ? "Unlike song" : "Like song"} aria-pressed={liked} onClick={onLike}><Heart size={24} fill={liked ? "currentColor" : "none"} /></button></div>
         <div className="fullscreen-player-timeline">
-          <PlayerSlider label="Song progress" max={music.duration || 1} value={Math.min(position, music.duration || 1)} disabled={music.trackLoading || !music.duration} onChange={(value) => setPreview({ id: track.id, value })} onCommit={(value) => { music.seek(value); setPreview(null); }} tooltip={time} />
+          <PlayerSlider
+            bufferedValue={music.trackLoading ? 0 : bufferedThrough(music.playbackState, track.id)}
+            buffering={!music.trackLoading && music.playing && music.buffering}
+            label="Song progress" max={music.duration || 1} value={Math.min(position, music.duration || 1)} disabled={music.trackLoading || !music.duration} onChange={(value) => setPreview({ id: track.id, value })} onCommit={(value) => { music.seek(value); setPreview(null); }} tooltip={time} />
           <div className="fullscreen-player-times"><span>{time(position)}</span><span>{time(music.duration)}</span></div>
         </div>
         <div className="fullscreen-player-controls">
