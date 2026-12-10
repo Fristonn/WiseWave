@@ -19,7 +19,11 @@ export function rememberLoadedArtwork(src: string, url: string, width: number, h
 }
 
 export function loadedArtworkSource(src: string, size?: number): string {
-  const variants = loadedSources.get(artworkURL(src, 1) || src);
+  return loadedVariant(artworkURL(src, 1) || src, size);
+}
+
+function loadedVariant(key: string, size?: number): string {
+  const variants = loadedSources.get(key);
   if (!variants?.length) return "";
   return (size ? variants.find((item) => Math.min(item.width, item.height) >= size) || variants.at(-1) : variants.at(-1))?.url || "";
 }
@@ -185,10 +189,12 @@ export function Artwork({ src, size, className = "", lazy = false, rootMargin = 
   const density = Math.min(2, Math.max(1, window.devicePixelRatio * (Number.parseFloat(document.documentElement.style.zoom) || 1)));
   const requestedSize = Math.ceil(size * density);
   const url = useMemo(() => preferredArtworkURL(src, requestedSize), [src, requestedSize]);
-  const cached = loadedArtworkSource(src, requestedSize);
-  const allowWide = allowNonSquare || (() => {
+  const sourceKey = useMemo(() => artworkURL(src, 1) || src, [src]);
+  const cached = loadedVariant(sourceKey, requestedSize);
+  const allowWide = useMemo(() => {
+    if (allowNonSquare) return true;
     try { return Boolean(src && isYtimg(new URL(src).hostname)); } catch { return false; }
-  })();
+  }, [src, allowNonSquare]);
   const ref = useRef<HTMLSpanElement>(null);
   const visibleSource = useRef(src);
   const retryTimer = useRef<number | null>(null);

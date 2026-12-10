@@ -8,6 +8,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+	"wisewave-runtime/desktop/efficiency"
 )
 
 type IslandTrack struct {
@@ -58,6 +59,8 @@ type IslandWindow struct {
 	phase            float32
 	target           float32
 	keyboardFocus    bool
+	efficiencyIdle   bool
+	efficiencyFocus  bool
 	leaveAt          time.Time
 	seeking          bool
 	seekValue        float64
@@ -128,6 +131,15 @@ func (island *IslandWindow) open(parent *mygo.Window) {
 		Hidden: true, Content: ui.View(island.view),
 	})
 	island.window = window
+	island.efficiencyFocus = false
+	island.efficiencyIdle = false
+	window.OnFocus(func() { island.efficiencyFocus = true; island.setEfficiencyIdle(false) })
+	window.OnBlur(func() {
+		island.efficiencyFocus = false
+		if !window.IsDestroyed() {
+			window.Invalidate()
+		}
+	})
 	island.grabCursor.attach(island)
 	width = island.centerOnMonitor(window)
 	island.geometry = newIslandGeometry(float32(width), 0)
@@ -159,6 +171,14 @@ func (island *IslandWindow) IsOpen() bool {
 	return open
 }
 
+func (island *IslandWindow) setEfficiencyIdle(idle bool) {
+	if island.window == nil || island.efficiencyIdle == idle {
+		return
+	}
+	island.efficiencyIdle = idle
+	efficiency.IslandIdle(island.window.ID(), idle)
+}
+
 func (island *IslandWindow) display(visible bool) {
 	window := island.window
 	if window == nil || window.IsDestroyed() {
@@ -168,7 +188,9 @@ func (island *IslandWindow) display(visible bool) {
 	if window.IsVisible() == visible {
 		return
 	}
+	island.setEfficiencyIdle(false)
 	if visible {
+		efficiency.Interact()
 		island.spectrum = islandSpectrum{}
 		island.songTransition = islandSongTransition{}
 		island.songPendingUntil = time.Time{}
@@ -239,6 +261,7 @@ func (island *IslandWindow) Update(state IslandState) {
 		if island.window != nil && !island.window.IsDestroyed() && !island.suspended {
 			island.loadArtwork()
 			if headerChanged || expanded && (controlsChanged || left.Position != right.Position || left.Duration != right.Duration) {
+				island.setEfficiencyIdle(false)
 				island.window.Invalidate()
 			}
 		}
@@ -294,6 +317,7 @@ func (island *IslandWindow) commitSeek() {
 func islandFinite(value float64) bool { return !math.IsNaN(value) && !math.IsInf(value, 0) }
 
 func (island *IslandWindow) restoreMain() {
+	efficiency.Interact()
 	parent := island.parent
 	island.close()
 	if parent != nil && !parent.IsDestroyed() {

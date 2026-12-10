@@ -9,6 +9,31 @@ const pageInflight = new Map<string, Promise<SearchPage>>();
 const previewCache = new Map<string, Timed<SearchPreview>>();
 const previewInflight = new Map<string, Promise<SearchPreview>>();
 
+let expiryTimer: number | undefined;
+
+function scheduleExpiry() {
+  if (expiryTimer === undefined && document.documentElement.dataset.performanceBackground === "true" && (pageCache.size || previewCache.size)) {
+    expiryTimer = window.setTimeout(sweepExpired, TTL_MS);
+  }
+}
+
+function sweepExpired() {
+  window.clearTimeout(expiryTimer);
+  expiryTimer = undefined;
+  if (document.documentElement.dataset.performanceBackground !== "true") return;
+  const now = Date.now();
+  for (const cache of [pageCache, previewCache]) {
+    for (const [key, entry] of cache) if (entry.expires <= now) cache.delete(key);
+  }
+  scheduleExpiry();
+}
+
+document.addEventListener("wisewave-performance-background-changed", sweepExpired);
+if (import.meta.hot) import.meta.hot.dispose(() => {
+  document.removeEventListener("wisewave-performance-background-changed", sweepExpired);
+  window.clearTimeout(expiryTimer);
+});
+
 export function searchPageKey(query: string, params: string) {
   return JSON.stringify([query.trim().toLowerCase(), params]);
 }
@@ -35,6 +60,7 @@ function cachedLoad<T>(cache: Map<string, Timed<T>>, inflight: Map<string, Promi
       if (oldest !== undefined) cache.delete(oldest);
     }
     cache.set(key, { value, expires: Date.now() + TTL_MS });
+    scheduleExpiry();
     return value;
   }).finally(() => { inflight.delete(key); });
   inflight.set(key, request);

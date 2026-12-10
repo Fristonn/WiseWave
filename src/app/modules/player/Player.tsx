@@ -248,6 +248,29 @@ export function Player() {
   useEffect(() => events.trayAction.on((action) => {
     if (action === "acknowledgement") setWelcomeOpen(true);
   }), []);
+  useEffect(() => {
+    const syncPerformance = (enabled: boolean) => {
+      void TrayControl.action(enabled ? "performance-on" : "performance-off").catch(() => music.setError("couldn't update the tray"));
+    };
+    const readSettings = () => {
+      try { return JSON.parse(localStorage.getItem("wisewave-settings") || "{}"); }
+      catch { return {}; }
+    };
+    const onSettings = (event: Event) => syncPerformance(Boolean((event as CustomEvent).detail?.performance));
+    const stopTray = events.trayAction.on((action) => {
+      if (action !== "performance") return;
+      try {
+        const settings = JSON.parse(localStorage.getItem("wisewave-settings") || "{}");
+        const next = { ...settings, performance: !settings.performance };
+        localStorage.setItem("wisewave-settings", JSON.stringify(next));
+        window.dispatchEvent(new CustomEvent("wisewave-settings-changed", { detail: next }));
+        window.dispatchEvent(new Event("wisewave-settings-updated"));
+      } catch { music.setError("couldn't save performance mode"); }
+    });
+    window.addEventListener("wisewave-settings-changed", onSettings);
+    syncPerformance(Boolean(readSettings().performance));
+    return () => { stopTray(); window.removeEventListener("wisewave-settings-changed", onSettings); };
+  }, []);
   const [miniOpen, setMiniOpen] = useState(false);
   const [islandOpen, setIslandOpen] = useState(false);
   const miniChannel = useRef<BroadcastChannel | null>(null);

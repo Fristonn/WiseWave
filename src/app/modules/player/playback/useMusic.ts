@@ -377,9 +377,14 @@ export function useMusic(liked: Track[], saved: Track[]) {
   useEffect(() => {
     if (!track || playbackSettings.resume === false) return;
     const version = playbackVersion.current;
+    let savedPosition: number | undefined;
     const save = () => {
-      if (version !== playbackVersion.current) return;
-      try { localStorage.setItem("wisewave-current-position", String(positionRef.current)); } catch {}
+      const current = positionRef.current;
+      if (version !== playbackVersion.current || current === savedPosition) return;
+      try {
+        localStorage.setItem("wisewave-current-position", String(current));
+        savedPosition = current;
+      } catch {}
     };
     save();
     const timer = window.setInterval(save, 3000);
@@ -881,10 +886,22 @@ export function useMusic(liked: Track[], saved: Track[]) {
       });
     };
     const unsubscribe = events.playbackEnded.on((id) => { if (id === track.id) sample(false); });
-    const timer = window.setInterval(() => sample(true), 250);
+    const pollInterval = () => !playing && document.documentElement.dataset.performanceBackground === "true" ? 2000 : 250;
+    let timer = window.setInterval(() => sample(true), pollInterval());
+    const syncPolling = () => {
+      window.clearInterval(timer);
+      timer = window.setInterval(() => sample(true), pollInterval());
+      if (document.documentElement.dataset.performanceBackground !== "true") sample(false);
+    };
+    if (!playing) document.addEventListener("wisewave-performance-background-changed", syncPolling);
     sample(false);
-    return () => { active = false; window.clearInterval(timer); unsubscribe(); };
-  }, [track, playing, trackLoading, repeat, repeatMode, queue, upNext, autoplay, forYou, liked, saved, listening, playbackSettings.hist, privateListening]);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+      document.removeEventListener("wisewave-performance-background-changed", syncPolling);
+      unsubscribe();
+    };
+  }, [track, playing, trackLoading, repeat, repeatMode, queue, upNext, autoplay, forYou, liked, saved, listening, playbackSettings.hist]);
   useEffect(() => {
     void TrayControl.update({ hasTrack: Boolean(track), playing, hasNext: Boolean(track && (queue.length || upNext.length || forwardStackRef.current.length || repeatMode === "queue" || autoplay)), muted }).catch(() => setError("tray controls aren't working right now"));
   }, [track, playing, queue.length, upNext.length, repeatMode, autoplay, muted]);

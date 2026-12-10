@@ -973,6 +973,19 @@ kbd {
   transition: opacity .22s ease, transform .3s cubic-bezier(.4, 0, .2, 1);
 }
 
+.connection-action-check {
+  flex: none;
+  color: #ca5269;
+  opacity: 0;
+  transform: scale(.75);
+  transition: opacity .2s, transform .2s;
+}
+
+.connection-action-check.is-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
 .connection-action-exit {
   opacity: 0;
   transform: translateX(38px);
@@ -12704,4 +12717,10 @@ button:disabled:has(.classic) .classic {
 .settings-btn:focus-visible {
   outline: 2px solid #aaa;
   outline-offset: 2px;
+}
+
+:root[data-performance-background="true"] *,
+:root[data-performance-background="true"] *::before,
+:root[data-performance-background="true"] *::after {
+  animation-play-state: paused !important;
 }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
+	"wisewave-runtime/desktop/efficiency"
 )
 
 var TrayAction = mygo.NewEvent[string]("tray-action")
@@ -35,6 +36,7 @@ type TrayControl struct {
 	quitting            atomic.Bool
 	minimizeToTray      atomic.Bool
 	miniWhenMinimized   atomic.Bool
+	performanceMode     atomic.Bool
 	islandDisabled      atomic.Bool
 	autoMini            atomic.Bool
 	playerFullscreen    bool
@@ -181,6 +183,7 @@ func (tray *TrayControl) SetPlayerFullscreen(enabled bool) error {
 func (tray *TrayControl) Action(action string) error {
 	switch action {
 	case "open":
+		efficiency.Interact()
 		if tray.window == nil {
 			return errors.New("Window unavailable")
 		}
@@ -210,7 +213,12 @@ func (tray *TrayControl) Action(action string) error {
 		}
 		tray.mini.Open()
 		return nil
-	case "toggle", "next", "mute", "acknowledgement":
+	case "performance-on", "performance-off":
+		tray.performanceMode.Store(action == "performance-on")
+		efficiency.SetEnabled(action == "performance-on")
+		return nil
+	case "toggle", "next", "mute", "acknowledgement", "performance":
+		efficiency.Interact()
 		state := tray.State()
 		if (action == "toggle" && !state.HasTrack) || (action == "next" && !state.HasNext) {
 			return errors.New("Playback control unavailable")

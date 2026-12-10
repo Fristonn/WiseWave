@@ -95,6 +95,7 @@ const DEFAULT_SETTINGS = {
   progressStyle: "Default",
   art: false,
   motion: false,
+  performance: false,
   tray: true,
   island: true,
   mini: false,
@@ -168,6 +169,7 @@ const SETTINGS_SECTIONS: Record<string, SettingSectionDef> = {
         r: [
           { l: "Zoom level", d: "Adjust the size of the interface.", t: "zoom" },
           { k: "motion", l: "Reduce motion", d: "Turn off animations and transitions.", t: "tog" },
+          { k: "performance", l: "Performance mode", d: "Pause visual effects while you use other apps.", t: "tog" },
         ],
       },
       {
@@ -368,6 +370,18 @@ export function Settings({
       };
     }
   });
+
+  useEffect(() => {
+    let active = true;
+    const syncPerformance = (event: Event) => {
+      const performance = (event as CustomEvent).detail?.performance;
+      if (typeof performance === "boolean") queueMicrotask(() => {
+        if (active) setSt((previous) => previous.performance === performance ? previous : { ...previous, performance });
+      });
+    };
+    window.addEventListener("wisewave-settings-changed", syncPerformance);
+    return () => { active = false; window.removeEventListener("wisewave-settings-changed", syncPerformance); };
+  }, []);
 
   const [activeSection, setActiveSection] = useState<string>("appearance");
   const [discordProfile, setDiscordProfile] = useState<DiscordProfile | null>(null);

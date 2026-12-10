@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	"wisewave-runtime/desktop/efficiency"
 	"wisewave-runtime/desktop/player"
 )
 
@@ -138,6 +139,7 @@ func (m *MediaSession) Update(state MediaSessionState) {
 }
 
 func (m *MediaSession) onCommand(cmd mygo.MediaCommand, position time.Duration) {
+	efficiency.Interact()
 	switch cmd {
 	case mygo.MediaPlay:
 		_ = MediaAction.Broadcast("play")

@@ -83,7 +83,7 @@ export function PlayerSlider({
     let changedAt = last;
     const draw = (now: number) => {
       frame = 0;
-      if (document.hidden || !visible) return;
+      if (document.documentElement.dataset.visualsHidden === "true" || !visible) return;
       const dt = Math.min(48, now - last);
       last = now;
       const current = waveState.current;
@@ -101,7 +101,7 @@ export function PlayerSlider({
       if (!reduce && !current.dragging && (current.playing || t < 1)) frame = requestAnimationFrame(draw);
     };
     const wake = () => {
-      if (frame || document.hidden || !visible) return;
+      if (frame || document.documentElement.dataset.visualsHidden === "true" || !visible) return;
       last = performance.now();
       frame = requestAnimationFrame(draw);
     };
@@ -114,9 +114,9 @@ export function PlayerSlider({
       else { cancelAnimationFrame(frame); frame = 0; }
     });
     visibility.observe(canvas);
-    document.addEventListener("visibilitychange", wake);
+    document.addEventListener("wisewave-visual-visibility-changed", wake);
     wake();
-    return () => { wakeWave.current = () => {}; observer.disconnect(); visibility.disconnect(); document.removeEventListener("visibilitychange", wake); cancelAnimationFrame(frame); };
+    return () => { wakeWave.current = () => {}; observer.disconnect(); visibility.disconnect(); document.removeEventListener("wisewave-visual-visibility-changed", wake); cancelAnimationFrame(frame); };
   }, [wavy, style]);
 
   useEffect(() => { if (wavy) wakeWave.current(); }, [wavy, value, bufferedValue, max, playing, dragging]);

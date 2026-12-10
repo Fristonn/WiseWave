@@ -12,16 +12,30 @@ const MiniPlayer = lazy(() => import("./modules/player/mini/MiniPlayer").then((m
 const surface = new URLSearchParams(window.location.search).get("view");
 document.documentElement.dataset.surface = surface || "main";
 
+let performanceMode = false;
 const syncVisualVisibility = () => {
-  document.documentElement.dataset.visualsHidden = String(document.hidden);
+  const background = performanceMode && !document.hasFocus();
+  const hidden = String(document.hidden || background);
+  const changed = document.documentElement.dataset.visualsHidden !== hidden;
+  const backgroundChanged = document.documentElement.dataset.performanceBackground !== String(background);
+  document.documentElement.dataset.visualsHidden = hidden;
+  document.documentElement.dataset.performanceBackground = String(background);
+  if (backgroundChanged) document.dispatchEvent(new Event("wisewave-performance-background-changed"));
+  if (changed) document.dispatchEvent(new Event("wisewave-visual-visibility-changed"));
 };
 document.addEventListener("visibilitychange", syncVisualVisibility);
-syncVisualVisibility();
+window.addEventListener("focus", syncVisualVisibility);
+window.addEventListener("blur", syncVisualVisibility);
+window.addEventListener("wisewave-settings-changed", (event) => {
+  performanceMode = Boolean((event as CustomEvent).detail?.performance);
+  syncVisualVisibility();
+});
 
 try {
   const stored = localStorage.getItem("wisewave-settings");
   if (stored) {
     const parsed = JSON.parse(stored);
+    performanceMode = Boolean(parsed.performance);
     if (parsed.ui) document.documentElement.dataset.ui = String(parsed.ui).toLowerCase();
     document.documentElement.dataset.motion = parsed.motion ? "reduce" : "";
     if (Object.hasOwn(parsed, "vol")) {
@@ -30,6 +44,7 @@ try {
     }
   }
 } catch {}
+syncVisualVisibility();
 
 applyZoom(readZoom());
 

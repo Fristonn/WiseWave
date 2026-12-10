@@ -1,14 +1,20 @@
 import { Tooltip } from "../../shared/ui/Tooltip";
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, RefreshCw, Unplug } from "lucide-react";
+import { Check, ChevronDown, Gauge, RefreshCw, Unplug } from "lucide-react";
 import { Playback, type PlaybackState } from "../../mygo";
 import type { useMusic } from "../player/playback/useMusic";
 
 const ACTION_CONFIRMATION_HOLD_MS = 1250;
 const ACTION_CONFIRMATION_RETURN_MS = 600;
+const PERFORMANCE_FEEDBACK_HOLD_MS = 900;
 
 export function Connection({ music }: { music?: ReturnType<typeof useMusic> }) {
   const [open, setOpen] = useState(false);
+  const [performanceMode, setPerformanceMode] = useState(() => {
+    try { return Boolean(JSON.parse(localStorage.getItem("wisewave-settings") || "{}").performance); }
+    catch { return false; }
+  });
+  const [performanceFeedback, setPerformanceFeedback] = useState<"boosting" | "returning" | null>(null);
   const [localState, setLocalState] = useState<PlaybackState | null>(null);
   const [pendingAction, setPendingAction] = useState<"reset" | "stop" | null>(null);
   const [actionFeedback, setActionFeedback] = useState<{ action: "reset" | "stop"; returning: boolean } | null>(null);
@@ -37,6 +43,37 @@ export function Connection({ music }: { music?: ReturnType<typeof useMusic> }) {
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [open]);
+
+  useEffect(() => {
+    const sync = (event: Event) => setPerformanceMode(Boolean((event as CustomEvent).detail?.performance));
+    window.addEventListener("wisewave-settings-changed", sync);
+    return () => window.removeEventListener("wisewave-settings-changed", sync);
+  }, []);
+
+  useEffect(() => {
+    if (!performanceFeedback) return;
+    if (!open || !performanceMode) {
+      setPerformanceFeedback(null);
+      return;
+    }
+    const boosting = performanceFeedback === "boosting";
+    const timer = window.setTimeout(() => setPerformanceFeedback(boosting ? "returning" : null), boosting ? PERFORMANCE_FEEDBACK_HOLD_MS : ACTION_CONFIRMATION_RETURN_MS);
+    return () => window.clearTimeout(timer);
+  }, [open, performanceMode, performanceFeedback]);
+
+  const togglePerformanceMode = () => {
+    try {
+      const settings = JSON.parse(localStorage.getItem("wisewave-settings") || "{}");
+      const next = { ...settings, performance: !settings.performance };
+      localStorage.setItem("wisewave-settings", JSON.stringify(next));
+      const reducedMotion = document.documentElement.dataset.motion === "reduce" || window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      setPerformanceFeedback(next.performance && !reducedMotion ? "boosting" : null);
+      window.dispatchEvent(new CustomEvent("wisewave-settings-changed", { detail: next }));
+      window.dispatchEvent(new Event("wisewave-settings-updated"));
+    } catch {
+      music?.setError("couldn't save performance mode");
+    }
+  };
 
   const showActionConfirmation = (action: "reset" | "stop", onComplete?: () => void) => {
     setActionFeedback({ action, returning: false });
@@ -133,6 +170,11 @@ export function Connection({ music }: { music?: ReturnType<typeof useMusic> }) {
         <dl>{rows.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
       </div>
       <div className="connection-separator" />
+      <button className="connection-action" type="button" aria-label="Performance mode" aria-pressed={performanceMode} onClick={togglePerformanceMode}>
+        <span className={`connection-action-content${performanceFeedback === "boosting" ? " connection-action-exit" : performanceFeedback === "returning" ? " connection-action-return" : ""}`}><Gauge size={16} className="recreate-icon" />Performance mode</span>
+        {performanceFeedback && <span aria-hidden="true" className={`connection-action-confirm${performanceFeedback === "returning" ? " connection-action-confirm-exit" : ""}`}>boosting performance</span>}
+        <Check size={16} className={`connection-action-check${performanceMode && !performanceFeedback ? " is-visible" : ""}`} aria-hidden="true" />
+      </button>
       <button
         className={`connection-action ${pendingAction || actionFeedback ? "is-busy" : ""}`}
         type="button"

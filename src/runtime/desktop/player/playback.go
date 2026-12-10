@@ -19,6 +19,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/audio"
 	"github.com/fgn/puropus"
+	"wisewave-runtime/desktop/efficiency"
 	"wisewave-runtime/internal/innertube"
 	"wisewave-runtime/internal/models"
 )
@@ -142,11 +143,19 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 	}
 	p.mu.Lock()
 	p.releaseTrackLocked()
+	efficiency.AudioActive(true)
 	p.currentID = id
 	version := p.version
 	limit := int(p.maxBitrate.Load())
 	p.mu.Unlock()
 
+	defer func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.version == version {
+			efficiency.AudioActive(p.player != nil && p.player.Playing())
+		}
+	}()
 	ctx, cancel := context.WithCancel(context.Background())
 	keep := false
 	defer func() {
@@ -400,6 +409,7 @@ func (p *Playback) watchEnd() {
 			p.mu.Unlock()
 			return
 		}
+		efficiency.AudioActive(false)
 		p.ended = !decoder.failed.Load()
 		if !p.ended {
 			p.err = "Audio stream ended unexpectedly"
@@ -415,6 +425,7 @@ func (p *Playback) Pause() {
 	if p.player != nil {
 		p.clearEndWatch()
 		p.player.Pause()
+		efficiency.AudioActive(false)
 	}
 }
 
@@ -422,6 +433,7 @@ func (p *Playback) Resume() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.player != nil {
+		efficiency.AudioActive(true)
 		p.err = ""
 		p.watchEnd()
 		p.player.Play()
@@ -432,6 +444,7 @@ func (p *Playback) Stop() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.releaseTrackLocked()
+	efficiency.AudioActive(false)
 }
 
 func (p *Playback) releaseTrackLocked() {
@@ -560,14 +573,19 @@ func (p *Playback) storeAudio(id string, data []byte, bitrate int, duration time
 	if p.audioCache == nil {
 		return
 	}
-	source, err := puropus.ReadPackets(bytes.NewReader(data))
+	var err error
+	efficiency.RunCacheWork(func() {
+		var source puropus.Source
+		source, err = puropus.ReadPackets(bytes.NewReader(data))
+		if err == nil && duration <= 0 {
+			duration = source.Duration()
+		}
+	})
 	if err != nil {
 		log.Printf("audio cache validation for %s: %v", id, err)
 		return
 	}
-	if duration <= 0 {
-		duration = source.Duration()
-	}
+
 	if bitrate <= 0 && duration > 0 {
 		bitrate = int(float64(len(data)*8) / duration.Seconds())
 	}

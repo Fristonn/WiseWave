@@ -32,9 +32,9 @@ export function NowArtwork({
     let visible = false;
     let active = true;
     const sync = () => {
-      if (active && playing && visible && !document.hidden) {
+      if (active && playing && visible && document.documentElement.dataset.visualsHidden !== "true") {
         void video.play().then(() => {
-          if (!active || !playing || !visible || document.hidden) video.pause();
+          if (!active || !playing || !visible || document.documentElement.dataset.visualsHidden === "true") video.pause();
         }).catch(() => {});
       } else video.pause();
     };
@@ -43,12 +43,12 @@ export function NowArtwork({
       sync();
     });
     observer.observe(video);
-    document.addEventListener("visibilitychange", sync);
+    document.addEventListener("wisewave-visual-visibility-changed", sync);
     sync();
     return () => {
       active = false;
       observer.disconnect();
-      document.removeEventListener("visibilitychange", sync);
+      document.removeEventListener("wisewave-visual-visibility-changed", sync);
       video.pause();
     };
   }, [playing, hasCanvas, canvas.url, track.id]);

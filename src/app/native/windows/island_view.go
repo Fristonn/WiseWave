@@ -41,6 +41,10 @@ func (island *IslandWindow) view(c *ui.Context) {
 	width, _ := c.Size()
 	x, y, over := root.PointerPosition()
 	inside := over && island.geometry.contains(x, y)
+	idle := !island.efficiencyFocus && !inside && !island.swipeDown && !island.seeking && !island.keyboardFocus && !island.state.Playing && !timelineLoading && island.songTransition.started.IsZero()
+	if !idle {
+		island.setEfficiencyIdle(false)
+	}
 	if inside || island.swipeDown || island.seeking || island.keyboardFocus {
 		island.target = 1
 		island.leaveAt = time.Time{}
@@ -74,6 +78,7 @@ func (island *IslandWindow) view(c *ui.Context) {
 		phase = island.target
 	}
 	island.phase = phase
+	island.setEfficiencyIdle(idle && !moving && phase == 0)
 	island.geometry = newIslandGeometry(width, phase)
 	geometry := island.geometry
 	if island.window != nil && !island.window.IsDestroyed() {

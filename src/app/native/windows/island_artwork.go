@@ -163,6 +163,7 @@ func (island *IslandWindow) spectrumColorAt(now time.Time, reduced bool) ui.Colo
 }
 
 func (island *IslandWindow) setArtwork(art islandArtwork) {
+	island.setEfficiencyIdle(false)
 	now := time.Now()
 	island.artwork = art.bitmap
 	island.artAccentFrom = island.spectrumColorAt(now, island.state.ReducedMotion)

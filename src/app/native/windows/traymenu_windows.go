@@ -59,6 +59,7 @@ func showTrayMenu(control *TrayControl) error {
 		{2, "Next track", state.HasNext, false},
 		{3, "Mute", true, state.Muted},
 		{8, "Mini player", true, false},
+		{9, "Performance mode", true, control.performanceMode.Load()},
 		{4, "Start with Windows", !mygo.IsDev(), mygo.App.OpenAtLogin()},
 	} {
 		if err := add(entry.id, entry.label, entry.enabled, entry.checked); err != nil {
@@ -108,6 +109,8 @@ func showTrayMenu(control *TrayControl) error {
 		return control.Action("restart")
 	case 8:
 		return control.Action("mini")
+	case 9:
+		return control.Action("performance")
 	}
 	return nil
 }

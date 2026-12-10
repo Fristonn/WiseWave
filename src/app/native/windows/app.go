@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/plugins/updater"
 	spotifyaccount "wisewave-runtime/desktop/accounts/Spotify"
+	"wisewave-runtime/desktop/efficiency"
 	"wisewave-runtime/desktop/integrations"
 	"wisewave-runtime/desktop/player"
 	"wisewave/src/app/native/accounts/Spotify"
@@ -53,7 +54,9 @@ func Run(icon []byte) {
 	trayControl := &TrayControl{mini: mini, island: island}
 	trayControl.islandDisabled.Store(islandDisabledPreference())
 	caption := &CaptionControls{}
+	mygo.App.OnWindowCreated(observeWindowEfficiency)
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		efficiency.SetEnabled(false)
 		trayControl.quitting.Store(true)
 	})
 	mygo.App.OnSecondInstance(func([]string, string) {

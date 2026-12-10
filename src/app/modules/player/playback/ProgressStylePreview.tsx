@@ -120,7 +120,7 @@ export function ProgressStylePreview({
 
     const draw = (now: number) => {
       frame = 0;
-      if (!visible || document.hidden) return;
+      if (!visible || document.documentElement.dataset.visualsHidden === "true") return;
       const dt = Math.min(48, now - last);
       last = now;
       if (playing && !reduce) {
@@ -130,7 +130,7 @@ export function ProgressStylePreview({
       if (playing && wavy && !reduce) frame = requestAnimationFrame(draw);
     };
     const wake = () => {
-      if (!visible || document.hidden || frame) return;
+      if (!visible || document.documentElement.dataset.visualsHidden === "true" || frame) return;
       last = performance.now();
       frame = requestAnimationFrame(draw);
     };
@@ -140,10 +140,10 @@ export function ProgressStylePreview({
       else { cancelAnimationFrame(frame); frame = 0; }
     });
     observer.observe(canvas);
-    document.addEventListener("visibilitychange", wake);
+    document.addEventListener("wisewave-visual-visibility-changed", wake);
     return () => {
       observer.disconnect();
-      document.removeEventListener("visibilitychange", wake);
+      document.removeEventListener("wisewave-visual-visibility-changed", wake);
       cancelAnimationFrame(frame);
     };
   }, [style, buffered, playing, progress]);
