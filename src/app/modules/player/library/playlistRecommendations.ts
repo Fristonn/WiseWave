@@ -25,7 +25,9 @@ export function recommendationSeeds(tracks: Track[], refresh: number): string {
     const key = artistKey(track) || track.id;
     groups.set(key, [...(groups.get(key) ?? []), track]);
   }
-  const artists = [...groups.values()].sort((a, b) => b.length - a.length);
+  const rankedArtists = [...groups.values()].sort((a, b) => b.length - a.length);
+  const start = rankedArtists.length > 5 ? refresh % rankedArtists.length : 0;
+  const artists = [...rankedArtists.slice(start), ...rankedArtists.slice(0, start)];
   const seeds: string[] = [];
   const counts = new Map<Track[], number>();
   while (seeds.length < Math.min(5, unique.size)) {
@@ -48,9 +50,10 @@ export async function loadRecommendationBuckets(seeds: string[], fresh: boolean)
   return { buckets, failed: !buckets.length && results.some((result) => result.status === "rejected") };
 }
 
-export function recommendedTracks(buckets: RecommendationBucket[], playlist: Track[], excluded: ReadonlySet<string>, limit: number): Track[] {
+export function recommendedTracks(buckets: RecommendationBucket[], playlist: Track[], excluded: ReadonlySet<string>, limit: number, previous: Track[] = []): Track[] {
   if (limit <= 0) return [];
-  const savedSongs = new Set(playlist.map(songKey).filter(Boolean));
+  const previousIds = new Set(previous.map((track) => track.id));
+  const savedSongs = new Set([...playlist, ...previous].map(songKey).filter(Boolean));
   for (const bucket of buckets) {
     for (const track of bucket.tracks) {
       if (excluded.has(track.id)) {
@@ -65,7 +68,7 @@ export function recommendedTracks(buckets: RecommendationBucket[], playlist: Tra
   for (const bucket of buckets) {
     for (const [index, track] of bucket.tracks.slice(0, 30).entries()) {
       const identity = songKey(track);
-      if (!/^[A-Za-z0-9_-]{11}$/.test(track.id) || !track.title.trim() || excluded.has(track.id) || (identity && savedSongs.has(identity)) || !eligibleTasteTrack(track)) continue;
+      if (!/^[A-Za-z0-9_-]{11}$/.test(track.id) || !track.title.trim() || excluded.has(track.id) || previousIds.has(track.id) || (identity && savedSongs.has(identity)) || !eligibleTasteTrack(track)) continue;
       const key = identities.get(track.id) || identity || track.id;
       identities.set(track.id, key);
       const quality = 1 / (1 + index / 5);

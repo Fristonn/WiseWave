@@ -160,7 +160,7 @@ export function PlaylistSongPicker({ tracks, savedTrackIds, onAdd, onArtist, pla
   const [searchHeight, setSearchHeight] = useState<number>();
   const [query, setQuery] = useState("");
   const [recommendations, setRecommendations] = useState<{ buckets: RecommendationBucket[]; seeds: string; refresh: number; failed: boolean }>();
-  const [shown, setShown] = useState<{ tracks: Track[]; seeds: string; refresh: number }>({ tracks: [], seeds: "", refresh: 0 });
+  const [shown, setShown] = useState<{ tracks: Track[]; previous: Track[]; seeds: string; refresh: number }>({ tracks: [], previous: [], seeds: "", refresh: 0 });
   const [refresh, setRefresh] = useState(0);
   const completedRefresh = useRef(0);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -171,6 +171,7 @@ export function PlaylistSongPicker({ tracks, savedTrackIds, onAdd, onArtist, pla
   const editAnchor = useRef<{ top: number; scroll: HTMLElement } | null>(null);
   const titleID = useId();
   const seeds = recommendationSeeds(tracks, refresh);
+  const refreshing = refresh > 0 && recommendations?.refresh !== refresh;
   const rows = useMemo(() => shown.tracks.filter((track) => !savedTrackIds.has(track.id)), [shown.tracks, savedTrackIds]);
   const showEmpty = !tracks.length && !searching;
   const searchQuery = query.trim();
@@ -249,9 +250,7 @@ export function PlaylistSongPicker({ tracks, savedTrackIds, onAdd, onArtist, pla
     void loadRecommendationBuckets(seeds.split(","), fresh).then(({ buckets, failed }) => {
       if (!active) return;
       completedRefresh.current = refresh;
-      setRecommendations((previous) => !buckets.length && previous?.seeds === seeds
-        ? { ...previous, failed }
-        : { buckets, seeds, refresh, failed });
+      setRecommendations({ buckets, seeds, refresh, failed });
     });
     return () => { active = false; };
   }, [refresh, seeds]);
@@ -261,23 +260,21 @@ export function PlaylistSongPicker({ tracks, savedTrackIds, onAdd, onArtist, pla
       if (shown.tracks.length) setShown({ ...shown, tracks: [] });
       return;
     }
-    if (!recommendations || recommendations.seeds !== seeds) return;
+    if (!recommendations || recommendations.seeds !== seeds || recommendations.refresh !== refresh || recommendations.failed) return;
     const retained = recommendedTracks([{ seed: "", tracks: shown.tracks }], tracks, savedTrackIds, recommendationLimit);
-    const excluded = new Set([...savedTrackIds, ...retained.map((track) => track.id)]);
-    if (recommendations.refresh > shown.refresh || shown.seeds !== seeds) {
-      const refreshExcluded = recommendations.refresh > shown.refresh ? excluded : savedTrackIds;
-      const fresh = recommendedTracks(recommendations.buckets, tracks, refreshExcluded, recommendationLimit);
-      const fallback = recommendedTracks(recommendations.buckets, [...tracks, ...fresh], new Set([...savedTrackIds, ...fresh.map((track) => track.id)]), recommendationLimit - fresh.length);
-      const replacement = [...fresh, ...fallback];
-      setShown({ tracks: replacement, seeds, refresh: recommendations.refresh });
+    if (refresh > shown.refresh || shown.seeds !== seeds) {
+      const previous = refresh > shown.refresh && shown.tracks.length ? shown.tracks : shown.previous;
+      const replacement = recommendedTracks(recommendations.buckets, tracks, savedTrackIds, recommendationLimit, previous);
+      setShown({ tracks: replacement, previous, seeds, refresh });
       return;
     }
 
-    const more = recommendedTracks(recommendations.buckets, [...tracks, ...retained], excluded, recommendationLimit - retained.length);
+    const excluded = new Set([...savedTrackIds, ...retained.map((track) => track.id)]);
+    const more = recommendedTracks(recommendations.buckets, [...tracks, ...retained], excluded, recommendationLimit - retained.length, shown.previous);
     if (more.length || retained.length !== shown.tracks.length) {
       setShown({ ...shown, tracks: [...retained, ...more] });
     }
-  }, [recommendations, savedTrackIds, seeds, shown, tracks]);
+  }, [recommendations, refresh, savedTrackIds, seeds, shown, tracks]);
 
   return <section ref={section} className="playlist-song-picker" aria-labelledby={titleID} data-searching={searching}
     onBlur={(event) => {
@@ -311,11 +308,11 @@ export function PlaylistSongPicker({ tracks, savedTrackIds, onAdd, onArtist, pla
       <div hidden={searching || showEmpty}>
         {rows.length > 0 ? <SongPickerRows tracks={rows} onAdd={addTrack} onArtist={onArtist} playback={playback} numbered />
           : (recommendations || !seeds) && <p className="playlist-picker-status" role="status">
-            {recommendations?.failed ? "couldn't load recommendations" : !seeds ? "add a youtube music song to get recommendations" : "no recommendations yet"}
+            {!seeds ? "add a youtube music song to get recommendations" : refreshing ? "finding different songs…" : recommendations?.failed ? "couldn't load recommendations" : refresh > 0 ? "no new recommendations right now" : "no recommendations yet"}
           </p>}
         {rows.length > 0 && recommendations?.failed && <p className="playlist-picker-status" role="status">couldn't refresh recommendations</p>}
         {seeds && <div className="playlist-picker-refresh">
-          <button className="playlist-picker-button" type="button" onClick={() => setRefresh((value) => value + 1)}>Refresh</button>
+          <button className="playlist-picker-button" type="button" disabled={refreshing} onClick={() => setRefresh((value) => value + 1)}>{refreshing ? "Refreshing…" : "Refresh"}</button>
         </div>}
       </div>
       <div className="playlist-picker-search-panel" hidden={!searching}>
