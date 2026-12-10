@@ -201,9 +201,8 @@ export default function NativeLyricsRenderer({
     let focusIndex = "";
     const rendererLines = normalizeRendererLines(displayedLines, track.duration);
 
-    const updateFocus = () => {
+    const updateFocus = (time: number) => {
       if (!focus || !element?.shadowRoot) return;
-      const time = clock.read();
       const gap = element.findInstrumentalGapAt(time);
       const index = findActiveLyricIndex(rendererLines, time, undefined, false);
       const position = gap ? `gap:${gap.insertBeforeIndex}` : `line:${index}`;
@@ -215,8 +214,8 @@ export default function NativeLyricsRenderer({
         const distance = gap
           ? lineIndex < gap.insertBeforeIndex ? gap.insertBeforeIndex - lineIndex : lineIndex - gap.insertBeforeIndex + 1
           : Math.abs(lineIndex - index);
+        row.classList.toggle("focus-current", distance === 0);
         row.style.setProperty("--focus-opacity", String(distance === 0 ? 1 : Math.max(0.4 - 0.12 * (distance - 1), 0.08)));
-        row.style.setProperty("--focus-scale", String(distance === 0 ? 1 : Math.max(0.8 - 0.04 * (distance - 1), 0.6)));
       });
     };
 
@@ -234,13 +233,13 @@ export default function NativeLyricsRenderer({
 
     const tick = () => {
       frame = 0;
-      if (disposed || !element || document.hidden) return;
+      if (disposed || !element || document.documentElement.dataset.visualsHidden === "true") return;
       if (clock.isReady()) {
         const time = clock.read();
         element.currentTime = time;
         element.syncWordWipes(time);
+        updateFocus(time);
       }
-      updateFocus();
       const advancing = clock.isAdvancing();
       if (advancing !== wasAdvancing) updateWordPlayback(advancing);
       wasAdvancing = advancing;
@@ -248,7 +247,7 @@ export default function NativeLyricsRenderer({
     };
 
     const wake = () => {
-      if (!disposed && !frame && !document.hidden) frame = requestAnimationFrame(tick);
+      if (!disposed && !frame && document.documentElement.dataset.visualsHidden !== "true") frame = requestAnimationFrame(tick);
     };
 
     const onMotionChange = (event: Event) => {
@@ -258,7 +257,7 @@ export default function NativeLyricsRenderer({
     const onVisibility = () => {
       cancelAnimationFrame(frame);
       frame = 0;
-      if (document.hidden) {
+      if (document.documentElement.dataset.visualsHidden === "true") {
         updateWordPlayback(false);
         wasAdvancing = false;
       } else wake();
@@ -277,7 +276,7 @@ export default function NativeLyricsRenderer({
     };
 
     const unsubscribe = clock.subscribe(wake);
-    document.addEventListener("visibilitychange", onVisibility);
+    document.addEventListener("wisewave-visual-visibility-changed", onVisibility);
     window.addEventListener("wisewave-settings-changed", onMotionChange);
 
     void loadRenderer()
@@ -305,14 +304,13 @@ export default function NativeLyricsRenderer({
 
         renderer.setAttribute("highlight-color", "#fff");
         renderer.setAttribute("data-lenis-prevent", "");
+        renderer.toggleAttribute("data-lyrics-focus", focus);
         renderer.addEventListener("line-click", onLineClick);
         renderer.addEventListener("lyric-following-change", onFollowingChange);
 
         hostRef.current.append(renderer);
         await renderer.updateComplete;
         if (disposed) return;
-
-        if (focus) renderer.shadowRoot?.querySelector(".lyrics-container")?.classList.add("focus-mode");
 
         setFooter(renderer.shadowRoot?.querySelector<HTMLElement>(".lyrics-footer") || null);
 
@@ -329,7 +327,7 @@ export default function NativeLyricsRenderer({
       setFooter(null);
       cancelAnimationFrame(frame);
       unsubscribe();
-      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("wisewave-visual-visibility-changed", onVisibility);
       window.removeEventListener("wisewave-settings-changed", onMotionChange);
       element?.removeEventListener("line-click", onLineClick);
       element?.removeEventListener("lyric-following-change", onFollowingChange);

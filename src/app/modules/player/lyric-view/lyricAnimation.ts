@@ -188,7 +188,7 @@ export function animateLyrics({ container, clock, lines, reducedMotion, wordSync
 
   const draw = (now: number) => {
     frame = 0;
-    if (disposed || document.hidden || !visible) return;
+    if (disposed || document.documentElement.dataset.visualsHidden === "true" || !visible) return;
     const position = clock.read(now);
     const ready = clock.isReady();
     const index = ready ? findActiveLyricIndex(lines, position, endTimes, wordSynced) : -1;
@@ -293,7 +293,7 @@ export function animateLyrics({ container, clock, lines, reducedMotion, wordSync
   };
 
   const wake = () => {
-    if (!frame && visible && !document.hidden && !disposed) frame = requestAnimationFrame(draw);
+    if (!frame && visible && document.documentElement.dataset.visualsHidden !== "true" && !disposed) frame = requestAnimationFrame(draw);
   };
   const updatePlacement = () => {
     cancelAnimationFrame(frame);
@@ -442,7 +442,7 @@ export function animateLyrics({ container, clock, lines, reducedMotion, wordSync
   });
   intersectionObserver.observe(container);
   const onVisibility = () => {
-    if (document.hidden) {
+    if (document.documentElement.dataset.visualsHidden === "true") {
       cancelAnimationFrame(frame); frame = 0;
       scrollMotion.clear();
       for (const line of measuredLines) for (const row of line.rows) for (const unit of row.units) {
@@ -457,7 +457,7 @@ export function animateLyrics({ container, clock, lines, reducedMotion, wordSync
     }
   };
   const unsubscribe = clock.subscribe(wake);
-  document.addEventListener("visibilitychange", onVisibility);
+  document.addEventListener("wisewave-visual-visibility-changed", onVisibility);
   container.addEventListener("scroll", wake, { passive: true });
   container.addEventListener("lyricresync", updatePlacement);
   document.fonts.addEventListener("loadingdone", onFontsLoaded);
@@ -471,7 +471,7 @@ export function animateLyrics({ container, clock, lines, reducedMotion, wordSync
     unsubscribe();
     resizeObserver.disconnect();
     intersectionObserver.disconnect();
-    document.removeEventListener("visibilitychange", onVisibility);
+    document.removeEventListener("wisewave-visual-visibility-changed", onVisibility);
     container.removeEventListener("scroll", wake);
     container.removeEventListener("lyricresync", updatePlacement);
     for (const line of measuredLines) {

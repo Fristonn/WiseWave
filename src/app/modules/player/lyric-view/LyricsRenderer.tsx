@@ -276,7 +276,7 @@ const ExistingLyrics = memo(function ExistingLyrics({
         ? findActiveLyricIndex(displayedLines, clock.read(performance.now()), undefined, wordSynced)
         : activeIndex;
       const line = container?.querySelector<HTMLElement>(`[data-lyric-index="${focusIndex}"]`);
-      if (document.hidden || !container || !metrics || !line || focusIndex < 0) return;
+      if (document.documentElement.dataset.visualsHidden === "true" || !container || !metrics || !line || focusIndex < 0) return;
       if (metrics.scrollHeight <= metrics.height + 1 || (!force && !followingActiveLyric)) return;
       const target = Math.max(
         0,
@@ -312,7 +312,7 @@ const ExistingLyrics = memo(function ExistingLyrics({
         : scrollDurationRef.current;
       const step = (timestamp: number) => {
         const progress = Math.min(1, durationMs ? (timestamp - startedAt) / durationMs : 1);
-        if (document.hidden) {
+        if (document.documentElement.dataset.visualsHidden === "true") {
           animationRef.current = null;
           returningToLyricsRef.current = true;
           return;
@@ -344,7 +344,7 @@ const ExistingLyrics = memo(function ExistingLyrics({
     let resumeFrame = 0;
     const resume = () => {
       if (
-        document.hidden ||
+        document.documentElement.dataset.visualsHidden === "true" ||
         !followingActiveLyric ||
         !returningToLyricsRef.current ||
         animationRef.current !== null ||
@@ -357,7 +357,7 @@ const ExistingLyrics = memo(function ExistingLyrics({
       });
     };
     const onVisibility = () => {
-      if (document.hidden) {
+      if (document.documentElement.dataset.visualsHidden === "true") {
         returningToLyricsRef.current = true;
         if (lyricsRef.current) lyricsRef.current.dataset.lyricSmoothReturn = "true";
         cancelAnimationFrame(resumeFrame);
@@ -369,11 +369,11 @@ const ExistingLyrics = memo(function ExistingLyrics({
       }
     };
     const unsubscribe = clock.subscribe(resume);
-    document.addEventListener("visibilitychange", onVisibility);
+    document.addEventListener("wisewave-visual-visibility-changed", onVisibility);
     return () => {
       unsubscribe();
       cancelAnimationFrame(resumeFrame);
-      document.removeEventListener("visibilitychange", onVisibility);
+      document.removeEventListener("wisewave-visual-visibility-changed", onVisibility);
     };
   }, [centerActiveLyric, clock, followingActiveLyric, lyricsRef]);
 
