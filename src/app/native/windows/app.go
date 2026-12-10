@@ -113,6 +113,11 @@ func Run(icon []byte) {
 			HideWindowButtons: runtime.GOOS == "windows",
 			Page:              page,
 		})
+		if runtime.GOOS == "windows" {
+			if err := window.SetIcon(icon); err != nil {
+				log.Printf("set main window icon: %v", err)
+			}
+		}
 		window.Page().OnContextMenu(func(e *mygo.ContextMenuEvent) {
 			e.PreventDefault()
 		})
