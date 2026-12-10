@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-10
+
 ### Added
 
 * **Local error reports.** Settings > About opens readable JSON reports. WiseWave never sends them automatically.
