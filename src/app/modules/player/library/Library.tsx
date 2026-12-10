@@ -60,8 +60,13 @@ export function Library({ width, snapCollapsed, resizing, liked, playlists, acti
       if (event.key === "Escape") { setSortOpen(false); sortTrigger.current?.focus({ preventScroll: true }); }
       if ((event.key === "ArrowDown" || event.key === "ArrowUp") && sortRef.current?.contains(document.activeElement)) {
         const options = Array.from(sortRef.current.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'));
+        if (!options.length) return;
         const index = options.indexOf(document.activeElement as HTMLButtonElement);
-        if (options.length) { event.preventDefault(); options[(index + (event.key === "ArrowDown" ? 1 : options.length - 1) + options.length) % options.length].focus(); }
+        const next = index < 0
+          ? (event.key === "ArrowDown" ? 0 : options.length - 1)
+          : (index + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
+        event.preventDefault();
+        options[next].focus();
       }
     };
     document.addEventListener("pointerdown", onPointerDown);
