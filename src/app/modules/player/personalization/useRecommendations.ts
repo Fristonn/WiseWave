@@ -3,7 +3,7 @@ import type { Track } from "../../../mygo";
 import { loadRelatedTracks } from "../shared/relatedTracks";
 import { cacheRelations, cachedRelations, diversifyTracks, eligibleTasteTrack, hasListeningEvidence, loadTaste, mostPlayedTracks, rankTaste, recommendationExcluded, rediscoverTracks, subscribeTaste, tasteGeneration, tasteVersion, uniqueRecommendations } from "./taste";
 
-type RecommendationInputs = { history: Track[]; liked: Track[]; saved: Track[]; popular: Track[]; privateListening: boolean };
+type RecommendationInputs = { history: Track[]; liked: Track[]; saved: Track[]; popular: Track[] };
 const youtubeID = /^[A-Za-z0-9_-]{11}$/;
 const noTracks: Track[] = [];
 
@@ -25,7 +25,7 @@ function relatedEvidence(groups: Track[][]) {
   return new Map([...evidence].map(([id, { matches, quality }]) => [id, 1.25 + 2.5 * quality + Math.min(2, Math.log2(matches))]));
 }
 
-export function useRecommendations({ history, liked, saved, popular, privateListening }: RecommendationInputs) {
+export function useRecommendations({ history, liked, saved, popular }: RecommendationInputs) {
   const revision = useSyncExternalStore(subscribeTaste, tasteVersion);
   const [relations, setRelations] = useState<Map<string, Track[]>>(() => new Map());
   const [loading, setLoading] = useState(false);
@@ -36,10 +36,9 @@ export function useRecommendations({ history, liked, saved, popular, privateList
     return () => { window.clearTimeout(timer); };
   }, []);
 
-  const recentTop = useMemo(() => privateListening ? noTracks : mostPlayedTracks(), [privateListening, revision]);
-  const rediscovered = useMemo(() => privateListening ? noTracks : rediscoverTracks(), [privateListening, revision]);
+  const recentTop = useMemo(() => mostPlayedTracks(), [revision]);
+  const rediscovered = useMemo(() => rediscoverTracks(), [revision]);
   const seeds = useMemo(() => {
-    if (privateListening) return noTracks;
     const eligible = (track: Track) => youtubeID.test(track.id) && eligibleTasteTrack(track);
     const favoriteSeeds = diversifyTracks(dailyOrder(uniqueRecommendations(liked).filter(eligible)), 5);
     const savedSeeds = diversifyTracks(dailyOrder(uniqueRecommendations(saved, liked).filter(eligible)), 3);
@@ -47,7 +46,7 @@ export function useRecommendations({ history, liked, saved, popular, privateList
     return diversifyTracks(uniqueRecommendations([
       ...listeningSeeds.slice(0, 2), ...favoriteSeeds, ...savedSeeds, ...listeningSeeds.slice(2), ...rediscovered.filter(eligible).slice(0, 2),
     ]), 12);
-  }, [history, recentTop, rediscovered, saved, liked, privateListening, revision]);
+  }, [history, recentTop, rediscovered, saved, liked, revision]);
   const ids = seeds.map((track) => track.id).join(",");
   const profile = tasteGeneration();
 
@@ -87,10 +86,6 @@ export function useRecommendations({ history, liked, saved, popular, privateList
   }, [ids, profile]);
 
   const recommendations = useMemo(() => {
-    if (privateListening) {
-      const neutral = popular.filter((track) => !recommendationExcluded(track));
-      return { quickPicks: neutral.slice(0, 20), discover: neutral.slice(0, 24), mixSeeds: neutral.slice(0, 12) };
-    }
     const related = (track: Track) => relations.get(track.id) ?? cachedRelations(track.id)?.tracks ?? noTracks;
     const known = uniqueRecommendations([...liked, ...history, ...saved, ...recentTop, ...rediscovered]);
     const groups = seeds.map(related);
@@ -103,7 +98,7 @@ export function useRecommendations({ history, liked, saved, popular, privateList
     const quickPicks = diversifyTracks(rankTaste(pickPool, liked, recentTop, false, { saved, relevance: evidence }), 20, 2);
     const mixSeeds = diversifyTracks(rankTaste([...known, ...popular], liked, [], false, { saved }), 48);
     return { quickPicks, discover, mixSeeds };
-  }, [seeds, relations, liked, history, saved, popular, rediscovered, recentTop, privateListening, revision]);
+  }, [seeds, relations, liked, history, saved, popular, rediscovered, recentTop, revision]);
 
   return { ...recommendations, rediscovered, loading };
 }

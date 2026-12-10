@@ -29,7 +29,6 @@ let ready = false;
 let storageAvailable = true;
 let revision = 0;
 let clearGeneration = 0;
-let privateSession = false;
 let flushTimer = 0;
 let dirty = false;
 let writes = Promise.resolve();
@@ -64,12 +63,6 @@ function publish(): void {
 
 export const tasteVersion = () => revision;
 export const tasteGeneration = () => clearGeneration;
-
-export function setTastePrivate(enabled: boolean): void {
-  if (privateSession === enabled) return;
-  privateSession = enabled;
-  publish();
-}
 
 export function subscribeTaste(listener: () => void): () => void {
   subscribers.add(listener);
@@ -302,7 +295,7 @@ export function cacheRelations(id: string, items: Track[]): void {
 
 export function eligibleTasteTrack(track: Track): boolean {
   const stats = statsFor(track);
-  return !stats || (!stats.excluded && (privateSession || stats.skips < 2 || stats.seconds > 45));
+  return !stats || (!stats.excluded && (stats.skips < 2 || stats.seconds > 45));
 }
 
 export function hasListeningEvidence(track: Track): boolean {
@@ -363,7 +356,7 @@ function trackAffinity(liked: Track[], saved: Track[], now: number) {
     + Math.min(1.2, Math.log1p(albums.get(albumAffinityKey(track)) ?? 0) * 0.55);
 }
 
-export function rankTaste(candidates: Track[], liked: Track[], context: Track[] = [], neutral = privateSession, options: RankingOptions = {}): Track[] {
+export function rankTaste(candidates: Track[], liked: Track[], context: Track[] = [], neutral = false, options: RankingOptions = {}): Track[] {
   const now = Date.now();
   const favorites = indexTracks(neutral ? [] : liked, (track) => track);
   const affinity = neutral ? undefined : trackAffinity(liked, options.saved ?? [], now);

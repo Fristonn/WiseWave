@@ -12,7 +12,7 @@ import type { DownloadState } from "../downloads/useDownloads";
 import { recommendationExcluded, setRecommendationExcluded } from "../personalization/taste";
 import { supportsRelatedTracks } from "./relatedTracks";
 
-type Location = { kind: "downloads" } | { kind: "liked" } | { kind: "playlist"; id: string } | { kind: "queue"; index: number };
+type Location = { kind: "downloads" } | { kind: "liked" } | { kind: "playlist"; id: string } | { kind: "queue"; index: number } | { kind: "recents" };
 type MenuState = { track: Track; x: number; y: number; location?: Location };
 type OpenMenu = (event: MouseEvent, track: Track, location?: Location) => void;
 const SongMenuContext = createContext<OpenMenu | null>(null);
@@ -27,7 +27,7 @@ export function SongMenuTarget({ track, className, children }: { track: Track; c
   return <div className={className} onContextMenu={(event) => open(event, track)}>{children}</div>;
 }
 
-export function SongMenuProvider({ children, liked, playlists, onLike, onAdd, onCreateAndAdd, onRemove, onQueue, onRemoveQueue, onArtist, onAlbum, onRadio, hasMixFallback, onError, onDownload, onDeleteDownload, downloadState }: {
+export function SongMenuProvider({ children, liked, playlists, onLike, onAdd, onCreateAndAdd, onRemove, onQueue, onRemoveRecent, onRemoveQueue, onArtist, onAlbum, onRadio, hasMixFallback, onError, onDownload, onDeleteDownload, downloadState }: {
   children: ReactNode;
   liked: Track[];
   playlists: Playlist[];
@@ -37,6 +37,7 @@ export function SongMenuProvider({ children, liked, playlists, onLike, onAdd, on
   onRemove?: (id: string, track: Track) => void;
   onQueue: (track: Track) => void;
   onRemoveQueue?: (index: number, track: Track) => void;
+  onRemoveRecent?: (track: Track) => boolean;
   onArtist: (track: Track) => void;
   onAlbum: (id: string, track: Track) => void;
   onRadio: (track: Track) => void;
@@ -52,6 +53,7 @@ export function SongMenuProvider({ children, liked, playlists, onLike, onAdd, on
   const [createFor, setCreateFor] = useState<Track | null>(null);
   const notify = useSnackbar();
   const [deleteFor, setDeleteFor] = useState<Track | null>(null);
+  const [removeRecentFor, setRemoveRecentFor] = useState<Track | null>(null);
   const [position, setPosition] = useState({ x: 0, y: 0, flip: false });
   const root = useRef<HTMLDivElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
@@ -129,12 +131,24 @@ export function SongMenuProvider({ children, liked, playlists, onLike, onAdd, on
   const firstArtist = track ? artistNames(track.artist)[0] : undefined;
   const playlistId = menu?.location?.kind === "playlist" ? menu.location.id : undefined;
   const queueIndex = menu?.location?.kind === "queue" ? menu.location.index : undefined;
+  const inRecents = menu?.location?.kind === "recents" && Boolean(onRemoveRecent);
   const matching = playlists.filter((playlist) => playlist.name.toLowerCase().includes(filter.trim().toLowerCase()));
   const perform = (action: () => void) => { action(); close(true); };
 
   return <SongMenuContext.Provider value={open}>
     {children}
     {deleteFor && <DeleteConfirmation title="Delete this download?" description={<>This will remove <strong>{deleteFor.title}</strong> from your downloads.</>} onCancel={() => setDeleteFor(null)} onConfirm={() => { const selected = deleteFor; setDeleteFor(null); void onDeleteDownload(selected); }} />}
+    {removeRecentFor && <DeleteConfirmation
+      title="Remove from Recents?"
+      description={<>Remove <strong>{removeRecentFor.title}</strong> from your listening history? This wonΓÇÖt change your library.</>}
+      confirmLabel="Remove"
+      onCancel={() => setRemoveRecentFor(null)}
+      onConfirm={() => {
+        const selected = removeRecentFor;
+        setRemoveRecentFor(null);
+        if (!onRemoveRecent?.(selected)) onError("couldn't remove this song from recents");
+      }}
+    />}
     {createFor && <PlaylistDialog onClose={() => setCreateFor(null)} onCreate={(name, description, cover) => { onCreateAndAdd(name, description, createFor, cover); setCreateFor(null); }} />}
     {menu && track && createPortal(
       <div ref={root} className="song-menu" style={{ left: position.x, top: position.y }} onContextMenu={(event) => event.preventDefault()}>
@@ -150,11 +164,12 @@ export function SongMenuProvider({ children, liked, playlists, onLike, onAdd, on
           {firstArtist && <button type="button" role="menuitem" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onArtist({ ...track, artist: firstArtist }))}><svg viewBox="0 0 18 18" fill="currentColor" aria-hidden="true"><path d="M9 1.5A3.75 3.75 0 109 9a3.75 3.75 0 000-7.5ZM9 3a2.25 2.25 0 110 4.5A2.25 2.25 0 019 3Zm5.25 6.665v3.216a2.244 2.244 0 00-3 2.119 2.25 2.25 0 004.5 0v-3.226l1.96 1.177a.192.192 0 00.29-.164V11.48a.38.38 0 00-.18-.32l-3-1.815a.375.375 0 00-.57.32ZM9 9.75a6 6 0 00-6 6 .75.75 0 101.5 0 4.5 4.5 0 016.84-3.842l1.084-1.083A6 6 0 009 9.75Zm4.5 4.5a.75.75 0 110 1.5.75.75 0 010-1.5Z" /></svg><span>Go to artist</span></button>}
           {track.album_id && <button type="button" role="menuitem" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onAlbum(track.album_id, track))}><Disc3 /><span>Go to album</span></button>}
           <div className="song-menu-divider" role="separator" />
-          {download !== "saved" && <button type="button" role="menuitem" disabled={download === "queued" || download === "downloading"} onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onDownload(track))}><Download /><span>{download === "queued" ? "queued for download" : download === "downloading" ? "downloading…" : download === "failed" ? "retry download" : "Download"}</span></button>}
+          {download !== "saved" && <button type="button" role="menuitem" disabled={download === "queued" || download === "downloading"} onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onDownload(track))}><Download /><span>{download === "queued" ? "queued for download" : download === "downloading" ? "downloadingΓÇª" : download === "failed" ? "retry download" : "Download"}</span></button>}
           {download === "saved" && <button type="button" role="menuitem" onPointerEnter={() => setSubmenu(false)} onClick={() => { void Music.revealDownload(track.id).catch(() => onError("couldn't find this download")); close(true); }}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M21 5H3" /><path d="M10 12H3" /><path d="M10 19H3" /><circle cx="17" cy="15" r="3" /><path d="m21 19-1.9-1.9" /></svg><span>Show in folder</span></button>}
           <button type="button" role="menuitem" onPointerEnter={() => setSubmenu(false)} onClick={() => { void NativeClipboard.writeText(`https://music.youtube.com/watch?v=${encodeURIComponent(track.id)}`).catch(() => onError("couldn't copy the song link")); close(true); }}><Link2 aria-hidden="true" /><span>Copy Link</span></button>
           <button type="button" role="menuitem" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => notify({ text: "i'll add that later (too lazy to do all of that)" }))}><SongInfoIcon /><span>Song details</span></button>
-          {(playlistId !== undefined || queueIndex !== undefined || download === "saved") && <div className="song-menu-divider" role="separator" />}
+          {(playlistId !== undefined || queueIndex !== undefined || inRecents || download === "saved") && <div className="song-menu-divider" role="separator" />}
+          {inRecents && <button type="button" role="menuitem" className="song-menu-danger" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => setRemoveRecentFor(track))}><Trash2 /><span>Remove from Recents</span></button>}
           {playlistId !== undefined && onRemove && <button type="button" role="menuitem" className="song-menu-danger" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onRemove(playlistId, track))}><Trash2 /><span>Remove from playlist</span></button>}
           {queueIndex !== undefined && onRemoveQueue && <button type="button" role="menuitem" className="song-menu-danger" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => onRemoveQueue(queueIndex, track))}><Trash2 /><span>Remove from queue</span></button>}
           {download === "saved" && <button type="button" role="menuitem" className="song-menu-danger" onPointerEnter={() => setSubmenu(false)} onClick={() => perform(() => setDeleteFor(track))}><Trash2 /><span>Delete download</span></button>}

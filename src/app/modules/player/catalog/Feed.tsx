@@ -77,6 +77,7 @@ function Rows({
   extra,
   showWithoutArtwork,
   edgeFade,
+  recents = false,
   playing = false,
 }: {
   liked: Track[];
@@ -93,6 +94,7 @@ function Rows({
   extra?: ReactNode;
   showWithoutArtwork?: boolean;
   edgeFade?: boolean;
+  recents?: boolean;
   playing?: boolean;
 }) {
   const openSongMenu = useSongMenu();
@@ -139,7 +141,7 @@ function Rows({
   return (
     <div className={edgeFade ? `track-row track-row-fade${fade.left ? " fade-left" : ""}${fade.right ? " fade-right" : ""}` : "track-row"} ref={rowRef}>
       {validTracks.map((track) => (
-        <article className="track-card" key={track.id} onContextMenu={(event) => openSongMenu(event, track)}>
+        <article className="track-card" key={track.id} onContextMenu={(event) => openSongMenu(event, track, recents ? { kind: "recents" } : undefined)}>
           <div
             className="track-art-wrap"
             onPointerLeave={(event) => {
@@ -177,7 +179,7 @@ function Rows({
               </button>
             </Tooltip>
           </div>
-          <button className="card-title song-menu-title" type="button" onContextMenu={(event) => openSongMenu(event, track)} onClick={() => onPlay(track, validTracks)}>
+          <button className="card-title song-menu-title" type="button" onContextMenu={(event) => openSongMenu(event, track, recents ? { kind: "recents" } : undefined)} onClick={() => onPlay(track, validTracks)}>
             <span className="explicit-title"><ExplicitBadge explicit={track.is_explicit} /><MarqueeText className="track-title">{track.title}</MarqueeText></span>
           </button>
           <MarqueeText className="track-artist" title={track.artist}>
@@ -352,13 +354,13 @@ async function preloadMixTracks(id: string) {
   for (const track of tracks.slice(0, 4)) preloadArtworkSource(track.album_art_url, 48);
 }
 
-function DailyMix({ track, liked, fallback, privateListening, onBack, onPlay, onArtist, current, playing }: {
-  track: Track; liked: Track[]; fallback: Track[]; privateListening: boolean;
+function DailyMix({ track, liked, fallback, onBack, onPlay, onArtist, current, playing }: {
+  track: Track; liked: Track[]; fallback: Track[];
   onBack: () => void; onPlay: (track: Track, tracks: Track[], options?: { collection?: boolean }) => void;
   onArtist: (track: { artist: string; artist_id?: string }) => void; current: Track | null; playing: boolean;
 }) {
-  const [input] = useState(() => ({ track, liked: privateListening ? [] : liked, fallback, privateListening }));
-  const [tracks, setTracks] = useState(() => cachedMix(input.track, input.liked, input.fallback, input.privateListening));
+  const [input] = useState(() => ({ track, liked, fallback }));
+  const [tracks, setTracks] = useState(() => cachedMix(input.track, input.liked, input.fallback, false));
   const [retry, setRetry] = useState(0);
   const [error, setError] = useState("");
   const preloadedAudio = useRef(false);
@@ -366,7 +368,7 @@ function DailyMix({ track, liked, fallback, privateListening, onBack, onPlay, on
   useEffect(() => {
     if (ready || error) return;
     let active = true;
-    void loadMix(input.track, input.liked, input.fallback, input.privateListening, retry > 0).then((loaded) => {
+    void loadMix(input.track, input.liked, input.fallback, false, retry > 0).then((loaded) => {
       if (active) setTracks(loaded);
     }).catch(() => { if (active) setError("couldn't load this mix"); });
     return () => { active = false; };
@@ -374,19 +376,19 @@ function DailyMix({ track, liked, fallback, privateListening, onBack, onPlay, on
 
   const first = tracks?.[0];
   useEffect(() => {
-    if (!first || current || playing || privateListening || preloadedAudio.current) return;
+    if (!first || current || playing || preloadedAudio.current) return;
     const timer = window.setTimeout(() => {
       preloadedAudio.current = true;
       void Playback.prefetchTrack(first).catch(() => {});
     }, 200);
     return () => window.clearTimeout(timer);
-  }, [current, first, playing, privateListening]);
+  }, [current, first, playing]);
 
   const id = `mix:${track.id}`;
   return <CatalogCollection kind="playlist" searchContext="mix" id={id} category="Made for you" localData={{ id, title: "Daily Mix", author: "", description: `${track.artist} and more music to get lost in`, artwork_url: track.album_art_url, tracks: tracks ?? [] }} loading={!ready && !error} loadError={error} onRetry={() => { setError(""); setRetry((value) => value + 1); }} onBack={onBack} onPlay={(item, queue) => onPlay(item, queue, { collection: true })} onArtist={onArtist} current={current} playing={playing} />;
 }
 
-function FeedContent({ history, popular, forYou, recommendations, privateListening, searchQuery, searchParams, onSearchCategory, onPlay, mix, onMix, onBack, onArtist, onAlbum, onPlaylist, onQueue, current, queue, liked, playlists, onLike, onAdd, playing = false }: { liked: Track[]; playlists: Playlist[]; onLike: (track: Track) => void; onAdd: (id: string, track: Track) => void; onArtist: (track: { artist: string; artist_id?: string }) => void; onAlbum?: (albumId: string) => void; onPlaylist?: (playlistId: string) => void; onQueue: (track: Track) => void; current: Track | null; queue: Track[]; mix: Track | null; onMix: (track: Track | null) => void; onBack: () => void; history: Track[]; popular: Track[]; forYou: Track[]; recommendations: { discover: Track[]; mixSeeds: Track[]; rediscovered: Track[]; loading: boolean }; privateListening: boolean; searchQuery: string; searchParams: string; onSearchCategory: (params: string) => void; onPlay: (track: Track, queue: Track[], options?: { collection?: boolean }) => void; playing?: boolean }) {
+function FeedContent({ history, popular, forYou, recommendations, searchQuery, searchParams, onSearchCategory, onPlay, mix, onMix, onBack, onArtist, onAlbum, onPlaylist, onQueue, current, queue, liked, playlists, onLike, onAdd, playing = false }: { liked: Track[]; playlists: Playlist[]; onLike: (track: Track) => void; onAdd: (id: string, track: Track) => void; onArtist: (track: { artist: string; artist_id?: string }) => void; onAlbum?: (albumId: string) => void; onPlaylist?: (playlistId: string) => void; onQueue: (track: Track) => void; current: Track | null; queue: Track[]; mix: Track | null; onMix: (track: Track | null) => void; onBack: () => void; history: Track[]; popular: Track[]; forYou: Track[]; recommendations: { discover: Track[]; mixSeeds: Track[]; rediscovered: Track[]; loading: boolean }; searchQuery: string; searchParams: string; onSearchCategory: (params: string) => void; onPlay: (track: Track, queue: Track[], options?: { collection?: boolean }) => void; playing?: boolean }) {
   const openSongMenu = useSongMenu();
   const heroTracks = useMemo(() => [...forYou, ...popular.filter((track) => !recommendationExcluded(track))].filter((track, index, items) =>
     hasArtworkURL(track.album_art_url) && items.findIndex((item) => item.id === track.id) === index).slice(0, 24), [forYou, popular]);
@@ -400,7 +402,7 @@ function FeedContent({ history, popular, forYou, recommendations, privateListeni
     }).slice(0, 16);
   }, [recommendations.mixSeeds]);
   const mixArtworkUrls = mixes.map((track) => artworkURL(track.album_art_url, 256)).filter(Boolean).join("\n");
-  const mixPreloads = privateListening || searchQuery || mix ? "" : mixes.filter((track) => /^[A-Za-z0-9_-]{11}$/.test(track.id)).slice(0, 3).map((track) => track.id).join(",");
+  const mixPreloads = searchQuery || mix ? "" : mixes.filter((track) => /^[A-Za-z0-9_-]{11}$/.test(track.id)).slice(0, 3).map((track) => track.id).join(",");
   const mixIntent = useRef(0);
 
   useEffect(() => {
@@ -417,11 +419,10 @@ function FeedContent({ history, popular, forYou, recommendations, privateListeni
     return () => { active = false; window.clearTimeout(timer); };
   }, [mixPreloads]);
 
-  useEffect(() => () => window.clearTimeout(mixIntent.current), [privateListening, searchQuery, mix]);
+  useEffect(() => () => window.clearTimeout(mixIntent.current), [searchQuery, mix]);
 
   const preloadOnIntent = (track: Track) => {
     window.clearTimeout(mixIntent.current);
-    if (privateListening) return;
     mixIntent.current = window.setTimeout(() => { void preloadMixTracks(track.id).catch(() => {}); }, 150);
   };
 
@@ -443,7 +444,7 @@ function FeedContent({ history, popular, forYou, recommendations, privateListeni
   const discoverLoading = recommendations.loading;
 
   if (searchQuery) return <SearchResults query={searchQuery} params={searchParams} onCategory={onSearchCategory} current={current} playing={playing} onPlay={onPlay} onArtist={onArtist} onAlbum={onAlbum || (() => {})} onPlaylist={onPlaylist || (() => {})} />;
-  if (mix) return <DailyMix key={`${mix.id}:${privateListening}`} track={mix} liked={liked} fallback={privateListening ? popular : forYou} privateListening={privateListening} onBack={onBack} onPlay={onPlay} onArtist={onArtist} current={current} playing={playing} />;
+  if (mix) return <DailyMix key={mix.id} track={mix} liked={liked} fallback={forYou} onBack={onBack} onPlay={onPlay} onArtist={onArtist} current={current} playing={playing} />;
 
   return <>
     <div className="home-hero-wrap">
@@ -521,7 +522,7 @@ function FeedContent({ history, popular, forYou, recommendations, privateListeni
         />
       )}
     </FeedSection>
-    <FeedSection title="Recents" description="Your latest listens" count={history.length} empty={<div className="feed-empty"><History size={28} /><strong>nothing here yet</strong><span>songs you listen to will show up here</span></div>}>{(ref) => <Rows liked={liked} playlists={playlists} onLike={onLike} onAdd={onAdd} onArtist={onArtist} onQueue={onQueue} current={current} queue={queue} tracks={history} onPlay={onPlay} rowRef={ref} playing={playing} />}</FeedSection>
+    <FeedSection title="Recents" description="Your latest listens" count={history.length} empty={<div className="feed-empty"><History size={28} /><strong>nothing here yet</strong><span>songs you listen to will show up here</span></div>}>{(ref) => <Rows liked={liked} playlists={playlists} onLike={onLike} onAdd={onAdd} onArtist={onArtist} onQueue={onQueue} current={current} queue={queue} tracks={history} onPlay={onPlay} rowRef={ref} playing={playing} recents showWithoutArtwork />}</FeedSection>
     {recommendations.rediscovered.length > 0 && <FeedSection title="Forgotten Favorites" description="Songs worth coming back to" count={recommendations.rediscovered.length} empty={null}>
       {(ref) => <Rows liked={liked} playlists={playlists} onLike={onLike} onAdd={onAdd} onArtist={onArtist} onQueue={onQueue} current={current} queue={queue} tracks={recommendations.rediscovered} onPlay={onPlay} rowRef={ref} playing={playing} />}
     </FeedSection>}

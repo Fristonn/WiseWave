@@ -6,7 +6,7 @@ import { readEqualizer, type EqualizerSettings } from "./equalizerSettings";
 import { discordAlbum, discordAlbumID, discordLayout, discordName, lookupDiscordAlbum, normalizeAlbumText } from "./discordActivity";
 import { useRecommendations } from "../personalization/useRecommendations";
 import { PlaybackHistory } from "../personalization/playHistory";
-import { clearTaste, diversifyTracks, flushTaste, rankTaste, recommendationExcluded, setTastePrivate } from "../personalization/taste";
+import { clearTaste, diversifyTracks, flushTaste, rankTaste } from "../personalization/taste";
 
 const emptyLyrics: Line[] = [];
 const playerVolumeKey = "wisewave-player-volume";
@@ -124,22 +124,37 @@ export function useMusic(liked: Track[], saved: Track[]) {
   const [queue, setQueue] = useState<Track[]>([]);
   const [history, setHistory] = useState<Track[]>(readHistory);
   const historyRef = useRef(history);
-  historyRef.current = history;
+  const updateHistory = (next: Track[]) => {
+    historyRef.current = next;
+    setHistory(next);
+  };
   const previousStackRef = useRef<Track[]>([]);
   const forwardStackRef = useRef<Track[]>([]);
   const clearHistory = async () => {
     listening.discard();
-    playTimeRef.current.listenedSec = 0;
+    recentPlayTimeRef.current.listenedSec = 0;
     if (!await clearTaste()) return false;
     try {
       localStorage.setItem("wisewave-history", "[]");
-      historyRef.current = [];
       historyAddedRef.current = track?.id ?? null;
-      setHistory([]);
+      updateHistory([]);
       return true;
     } catch {
       return false;
     }
+  };
+  const removeFromHistory = (id: string) => {
+    const current = historyRef.current;
+    const next = current.filter((item) => item.id !== id);
+    if (next.length === current.length) return true;
+    try {
+      localStorage.setItem("wisewave-history", JSON.stringify(next));
+    } catch {
+      return false;
+    }
+    if (trackRef.current?.id === id) historyAddedRef.current = id;
+    updateHistory(next);
+    return true;
   };
   const [popular, setPopular] = useState<Track[]>([]);
   const [preserveForYou, setPreserveForYou] = useState(() => {
@@ -190,7 +205,7 @@ export function useMusic(liked: Track[], saved: Track[]) {
   const [error, setError] = useState("");
   const [lyricsResult, setLyricsResult] = useState<{ key: string; record: LyricsRecord | null } | null>(null);
   const historyAddedRef = useRef<string | null>(null);
-  const playTimeRef = useRef<{ trackId: string; listenedSec: number }>({ trackId: "", listenedSec: 0 });
+  const recentPlayTimeRef = useRef<{ trackId: string; listenedSec: number }>({ trackId: "", listenedSec: 0 });
   const preserveForYouRef = useRef(preserveForYou);
   const togglePreserveForYou = () => {
     const next = !preserveForYou;
@@ -211,15 +226,14 @@ export function useMusic(liked: Track[], saved: Track[]) {
     catch { return false; }
   });
   const privateListeningRef = useRef(privateListening);
-  privateListeningRef.current = privateListening;
+  const recentSampleBoundary = useRef(false);
   const discordSync = useRef<Promise<void>>(Promise.resolve());
   const discordVersion = useRef(0);
   const togglePrivateListening = () => {
     const next = !privateListeningRef.current;
     privateListeningRef.current = next;
-    setTastePrivate(next);
-    listening.discard();
-    playTimeRef.current.listenedSec = 0;
+    recentSampleBoundary.current = true;
+    ++discordVersion.current;
     setPrivateListening(next);
     try { localStorage.setItem("wisewave-private-listening", String(next)); }
     catch { setError("couldn't save your private listening setting"); }
@@ -234,13 +248,12 @@ export function useMusic(liked: Track[], saved: Track[]) {
   useEffect(() => { Music.popular().then(setPopular).catch(() => setError("couldn't load popular songs")); }, []);
 
   useEffect(() => {
-    setTastePrivate(privateListeningRef.current);
     const flush = () => { listening.finish("partial"); flushTaste(); };
     window.addEventListener("pagehide", flush);
     return () => { window.removeEventListener("pagehide", flush); flush(); };
   }, [listening]);
 
-  const recommendations = useRecommendations({ history, liked, saved, popular, privateListening });
+  const recommendations = useRecommendations({ history, liked, saved, popular });
   const forYou = recommendations.quickPicks;
 
   const play = useCallback((item: Track, list: Track[] = [item], options?: { fromHistory?: boolean; radio?: boolean; collection?: boolean; continueCollection?: boolean; startPosition?: number; manualSkip?: boolean }) => {
@@ -270,7 +283,7 @@ export function useMusic(liked: Track[], saved: Track[]) {
     setSeekVersion(seekVersionRef.current);
     seekPending.current = false;
     historyAddedRef.current = null;
-    playTimeRef.current = { trackId: item.id, listenedSec: 0 };
+    recentPlayTimeRef.current = { trackId: item.id, listenedSec: 0 };
     setTrackLoading(true);
     setPlaybackState(null);
     const selectedTrack = { ...item };
@@ -376,11 +389,11 @@ export function useMusic(liked: Track[], saved: Track[]) {
 
   useEffect(() => {
     if (playbackSettings.hist === false) {
-      if (history.length) setHistory([]);
+      if (historyRef.current.length) updateHistory([]);
       try { localStorage.setItem("wisewave-history", "[]"); } catch {}
       return;
     }
-    try { localStorage.setItem("wisewave-history", JSON.stringify(history)); }
+    try { localStorage.setItem("wisewave-history", JSON.stringify(historyRef.current)); }
     catch { setError("couldn't save your recently played songs"); }
   }, [history, playbackSettings.hist]);
 
@@ -508,13 +521,13 @@ export function useMusic(liked: Track[], saved: Track[]) {
 
   const rankRadio = (items: Track[], current: Track) => {
     const tracks = radioTracks(items, [...radioSeen.current.values(), current, ...queueRef.current, ...upNextRef.current]);
-    return privateListeningRef.current ? tracks.filter((item) => !recommendationExcluded(item)) : diversifyTracks(rankTaste(tracks, liked, [current], false, { saved }), tracks.length, 2);
+    return diversifyTracks(rankTaste(tracks, liked, [current], false, { saved }), tracks.length, 2);
   };
   const mixTracks = useMemo(() => {
     if (!autoplay || repeatMode === "queue" || !track) return [];
     const radio = rankRadio(radioPreview, track);
     return (radio.length ? radio : rankRadio(forYou, track)).slice(0, 30);
-  }, [autoplay, repeatMode, track, radioPreview, forYou, queue, upNext, liked, saved, privateListening]);
+  }, [autoplay, repeatMode, track, radioPreview, forYou, queue, upNext, liked, saved]);
   const nextRadioID = mixTracks[0]?.id;
 
   const playRadioTrack = (item: Track, recommendations: Track[], manualSkip = false) => {
@@ -825,19 +838,21 @@ export function useMusic(liked: Track[], saved: Track[]) {
           });
         });
 
-        if (playTimeRef.current.trackId !== track.id) {
-          playTimeRef.current = { trackId: track.id, listenedSec: 0 };
+        if (recentPlayTimeRef.current.trackId !== track.id) {
+          recentPlayTimeRef.current = { trackId: track.id, listenedSec: 0 };
         }
-        if (!privateListeningRef.current && playbackSettings.hist !== false) {
-          playTimeRef.current.listenedSec += listening.sample(track, state);
-        }
+        const listened = playbackSettings.hist === false ? 0 : listening.sample(track, state);
+        const crossedPrivacyBoundary = recentSampleBoundary.current;
+        recentSampleBoundary.current = false;
+        const recentListened = privateListeningRef.current || crossedPrivacyBoundary ? 0 : listened;
+        recentPlayTimeRef.current.listenedSec += recentListened;
 
         const totalDuration = state.duration > 0 ? state.duration : (track.duration_seconds || parseDuration(track.duration) || 0);
-        if (playbackSettings.hist !== false && !privateListening && totalDuration > 0 && historyAddedRef.current !== track.id) {
+        if (recentListened > 0 && totalDuration > 0 && historyAddedRef.current !== track.id) {
           const halfDuration = totalDuration * 0.5;
-          if (state.position >= halfDuration && playTimeRef.current.listenedSec >= Math.min(halfDuration * 0.8, halfDuration)) {
+          if (state.position >= halfDuration && recentPlayTimeRef.current.listenedSec >= Math.min(halfDuration * 0.8, halfDuration)) {
             historyAddedRef.current = track.id;
-            setHistory((previous) => [track, ...previous.filter((entry) => entry.id !== track.id)].slice(0, 30));
+            updateHistory([track, ...historyRef.current.filter((entry) => entry.id !== track.id)].slice(0, 30));
           }
         }
 
@@ -1078,5 +1093,5 @@ export function useMusic(liked: Track[], saved: Track[]) {
       }).catch(() => {});
     }
   }), []);
-  return { seek, seekVersion, changeVolume, track, trackLoading, buffering, history, clearHistory, popular, forYou, recommendations, preserveForYou, togglePreserveForYou, queue, upNext, mixTracks, playMixTrack, playing, position, duration, volume, muted, repeat, repeatMode, cycleRepeat, autoplay, error, lyrics, plainLyrics, lyricsCredit, lyricsLoading, lyricsPlaying, playbackState, discordEnabled, discordAlbumName: presenceAlbum, toggleDiscord, privateListening, togglePrivateListening, resetAudioEngine, stopPlayback, play, playQueued, previous, next, shuffle, toggle, toggleMute, setQueue, setError, setPlaying, setPosition, setDuration, setVolume, setRepeat, setAutoplay };
+  return { seek, seekVersion, changeVolume, track, trackLoading, buffering, history, clearHistory, removeFromHistory, popular, forYou, recommendations, preserveForYou, togglePreserveForYou, queue, upNext, mixTracks, playMixTrack, playing, position, duration, volume, muted, repeat, repeatMode, cycleRepeat, autoplay, error, lyrics, plainLyrics, lyricsCredit, lyricsLoading, lyricsPlaying, playbackState, discordEnabled, discordAlbumName: presenceAlbum, toggleDiscord, privateListening, togglePrivateListening, resetAudioEngine, stopPlayback, play, playQueued, previous, next, shuffle, toggle, toggleMute, setQueue, setError, setPlaying, setPosition, setDuration, setVolume, setRepeat, setAutoplay };
 }
