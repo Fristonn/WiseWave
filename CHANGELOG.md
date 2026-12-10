@@ -2,6 +2,8 @@
 
 ### Added
 
+* **Local error reports.** Settings > About opens readable JSON reports. WiseWave never sends them automatically.
+* **Choose what uninstall keeps.** Windows uninstall keeps your library, downloads, and settings by default, with an option to remove WiseWave data.
 * **Performance Mode.** Quiets background visuals and paused playback polling, and uses Windows Efficiency Mode when the app is hidden and playback is idle.
 * **Remove a song from Recents.** Remove a single history entry with confirmation, without deleting it from your library.
 
@@ -11,6 +13,9 @@
 
 ### Fixed
 
+* **More reliable playback startup and streaming.** WiseWave retries interrupted chunks and can use an alternate YouTube audio format when decoding fails.
+* **The timeline shows what has loaded.** Played and buffered audio remain visible during stalls in the main and fullscreen players.
+* **Windows taskbar icon and playlist sort keys.** The app sets its own taskbar icon, and pressing Up in the open sort menu selects the last option.
 * **Visible playback controls stay active when the tray menu opens.** Performance Mode now follows the native window visibility, not focus.
 * **Lower idle WebView2 memory.** Performance Mode closes the unused auxiliary view after 30 seconds when WiseWave is minimized or hidden and playback is idle.
 * **Search shows tracks, albums, artists, and playlists in separate sections.** Missing artist and duration details are filled when available by exact track ID.
