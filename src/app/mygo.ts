@@ -843,6 +843,18 @@ export const Clipboard = {
   },
 } as const;
 
+export const ErrorReports = {
+  openFolder(): Promise<void> {
+    return call("ErrorReports.OpenFolder");
+  },
+  record(source: string, code: string): Promise<void> {
+    return call("ErrorReports.Record", source, code);
+  },
+  setPrivateListening(private_: boolean): Promise<void> {
+    return call("ErrorReports.SetPrivateListening", private_);
+  },
+} as const;
+
 
 export const events = {
   spotifyAccountChanged: event<boolean>("spotify-account-changed"),

@@ -20,37 +20,41 @@ import (
 	"github.com/egoist/mygo/audio"
 	"github.com/fgn/puropus"
 	"wisewave-runtime/desktop/efficiency"
+	"wisewave-runtime/desktop/reports"
 	"wisewave-runtime/internal/innertube"
 	"wisewave-runtime/internal/models"
 )
 
 type Playback struct {
-	music           *Music
-	audioCache      *audioCache
-	prefetchID      string
-	prefetchVersion uint64
-	prefetchCancel  context.CancelFunc
-	mu              sync.Mutex
-	player          *audio.Player
-	decoder         audio.Decoder
-	streamBuf       *streamBuffer
-	outputLatency   audioOutputLatency
-	version         uint64
-	endVersion      uint64
-	endWatch        func()
-	endDecoder      *playbackDecoder
-	ended           bool
-	cancel          context.CancelFunc
-	err             string
-	volume          float64
-	currentID       string
-	bitrate         int
-	codec           string
-	duration        time.Duration
-	loudness        float64
-	equalizer       atomic.Pointer[eqSettings]
-	maxBitrate      atomic.Int32
-	normalize       bool
+	music               *Music
+	reports             *reports.Recorder
+	song                CachedSong
+	audioCache          *audioCache
+	prefetchID          string
+	prefetchVersion     uint64
+	prefetchCancel      context.CancelFunc
+	mu                  sync.Mutex
+	player              *audio.Player
+	decoder             audio.Decoder
+	streamBuf           *streamBuffer
+	outputLatency       audioOutputLatency
+	outputErrorReported bool
+	version             uint64
+	endVersion          uint64
+	endWatch            func()
+	endDecoder          *playbackDecoder
+	ended               bool
+	cancel              context.CancelFunc
+	err                 string
+	volume              float64
+	currentID           string
+	bitrate             int
+	codec               string
+	duration            time.Duration
+	loudness            float64
+	equalizer           atomic.Pointer[eqSettings]
+	maxBitrate          atomic.Int32
+	normalize           bool
 }
 
 type PlaybackState struct {
@@ -94,12 +98,12 @@ func (d *playbackDecoder) SetPosition(frame int64) error {
 	return err
 }
 
-func NewPlayback(music *Music) *Playback {
+func NewPlayback(music *Music, recorder *reports.Recorder) *Playback {
 	cache, err := newAudioCache()
 	if err != nil {
 		log.Printf("audio cache unavailable: %v", err)
 	}
-	p := &Playback{music: music, audioCache: cache, volume: 1.0, normalize: false}
+	p := &Playback{music: music, reports: recorder, audioCache: cache, volume: 1.0, normalize: false}
 	p.maxBitrate.Store(highStreamingBitrate)
 	return p
 }
@@ -137,7 +141,7 @@ func (p *Playback) prepare(id string, position float64, song CachedSong) error {
 	}
 	return p.load(id, max(0, min(position, 86400)), false, song)
 }
-func (p *Playback) load(id string, position float64, start bool, song CachedSong) error {
+func (p *Playback) load(id string, position float64, start bool, song CachedSong) (loadErr error) {
 	if !validTrackID(id) {
 		return errors.New("Invalid track")
 	}
@@ -145,6 +149,8 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 	p.releaseTrackLocked()
 	efficiency.AudioActive(true)
 	p.currentID = id
+	song.ID = id
+	p.song = song
 	version := p.version
 	limit := int(p.maxBitrate.Load())
 	p.mu.Unlock()
@@ -161,6 +167,19 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 	defer func() {
 		if !keep {
 			cancel()
+		}
+	}()
+	defer func() {
+		var failure *audioLoadFailure
+		if loadErr != nil && ctx.Err() == nil && errors.As(loadErr, &failure) {
+			p.mu.Lock()
+			current := p.version == version
+			p.mu.Unlock()
+			if current {
+				p.reportAudio(song, failure.code, failure.message, failure.cause, reports.Playback{
+					PositionSeconds: position, DurationSeconds: failure.duration.Seconds(), Codec: failure.codec, Bitrate: failure.bitrate,
+				})
+			}
 		}
 	}()
 	p.mu.Lock()
@@ -181,7 +200,7 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 	var localErr error
 	decoder, sb, duration, localErr = p.downloadedAudio(id)
 	if localErr != nil {
-		return errors.New("Saved audio could not be decoded; download this song again")
+		return &audioLoadFailure{code: "saved_audio_decode_failed", message: "Saved audio could not be decoded; download this song again", cause: audioCause(localErr)}
 	}
 	local := decoder != nil
 	if !local && videoID.MatchString(id) {
@@ -288,7 +307,7 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 		if sb != nil {
 			sb.Close()
 		}
-		return errors.New("Audio output is unavailable")
+		return &audioLoadFailure{code: "output_unavailable", message: "Audio output is unavailable", cause: "audio_output"}
 	}
 	keep = true
 
@@ -321,7 +340,7 @@ func (p *Playback) openOnlineAudio(ctx context.Context, cancel context.CancelFun
 		if ctx.Err() == nil {
 			log.Printf("resolve audio for %s: %s", id, audioFailureDiagnostic(err))
 		}
-		return nil, nil, nil, errors.New("Audio is unavailable for this track")
+		return nil, nil, nil, &audioLoadFailure{code: "resolve_failed", message: "Audio is unavailable for this track", cause: audioCause(err)}
 	}
 
 	isHLS := stream.IsHLS || strings.Contains(strings.ToLower(stream.MimeType), "mpegurl")
@@ -336,7 +355,7 @@ func (p *Playback) openOnlineAudio(ctx context.Context, cancel context.CancelFun
 		p.music.streams.Invalidate(streamKey)
 		resolved, resErr := p.resolveStream(ctx, id, limit)
 		if resErr != nil {
-			return nil, nil, nil, errors.New("Audio could not be loaded")
+			return nil, nil, nil, &audioLoadFailure{code: "load_failed", message: "Audio could not be loaded", cause: audioCause(resErr)}
 		}
 		stream = resolved
 		isHLS = stream.IsHLS || strings.Contains(strings.ToLower(stream.MimeType), "mpegurl")
@@ -347,7 +366,7 @@ func (p *Playback) openOnlineAudio(ctx context.Context, cancel context.CancelFun
 				if response != nil {
 					_ = response.Body.Close()
 				}
-				return nil, nil, nil, errors.New("Audio could not be loaded")
+				return nil, nil, nil, &audioLoadFailure{code: "load_failed", message: "Audio could not be loaded", cause: audioResponseCause(response, err)}
 			}
 		}
 	}
@@ -386,7 +405,8 @@ func (p *Playback) openOnlineAudio(ctx context.Context, cancel context.CancelFun
 		if sb != nil {
 			sb.Close()
 		}
-		return nil, nil, nil, errors.New("Audio format could not be decoded")
+		return nil, nil, nil, &audioLoadFailure{code: "decode_failed", message: "Audio format could not be decoded", cause: audioCause(err),
+			codec: audioReportCodec(stream.Codec, stream.MimeType, isHLS), bitrate: stream.Bitrate, duration: time.Duration(stream.DurationMs) * time.Millisecond}
 	}
 	return decoder, sb, stream, nil
 }
@@ -413,6 +433,17 @@ func (p *Playback) watchEnd() {
 		p.ended = !decoder.failed.Load()
 		if !p.ended {
 			p.err = "Audio stream ended unexpectedly"
+			cause := "decoder_read"
+			if p.streamBuf != nil {
+				p.streamBuf.mu.Lock()
+				if err := p.streamBuf.err; err != nil && !errors.Is(err, io.EOF) {
+					cause = audioCause(err)
+				}
+				p.streamBuf.mu.Unlock()
+			}
+			p.reportAudio(p.song, "stream_ended_unexpectedly", p.err, cause, reports.Playback{
+				PositionSeconds: player.Position().Seconds(), DurationSeconds: p.duration.Seconds(), Codec: p.codec, Bitrate: p.bitrate,
+			})
 		}
 		p.mu.Unlock()
 		_ = PlaybackEnded.Broadcast(id)
@@ -468,6 +499,8 @@ func (p *Playback) releaseTrackLocked() {
 	}
 	p.decoder = nil
 	p.currentID = ""
+	p.song = CachedSong{}
+	p.outputErrorReported = false
 	p.err = ""
 	p.bitrate = 0
 	p.codec = ""
@@ -736,8 +769,16 @@ func (p *Playback) State() PlaybackState {
 		return PlaybackState{TrackID: p.currentID, Error: p.err, LoudnessDb: p.loudness}
 	}
 	if audio.Err() != nil {
-		return PlaybackState{TrackID: p.currentID, Position: p.player.Position().Seconds(), Error: "Audio output is unavailable", LoudnessDb: p.loudness}
+		position := p.player.Position().Seconds()
+		if !p.outputErrorReported {
+			p.outputErrorReported = true
+			p.reportAudio(p.song, "output_unavailable", "Audio output is unavailable", "audio_output", reports.Playback{
+				PositionSeconds: position, DurationSeconds: p.duration.Seconds(), Codec: p.codec, Bitrate: p.bitrate,
+			})
+		}
+		return PlaybackState{TrackID: p.currentID, Position: position, Error: "Audio output is unavailable", LoudnessDb: p.loudness}
 	}
+	p.outputErrorReported = false
 	sampleRate := 0
 	channels := 0
 	if p.decoder != nil {

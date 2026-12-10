@@ -12,6 +12,7 @@ import (
 	"wisewave-runtime/desktop/efficiency"
 	"wisewave-runtime/desktop/integrations"
 	"wisewave-runtime/desktop/player"
+	"wisewave-runtime/desktop/reports"
 	"wisewave/src/app/native/accounts/Spotify"
 	"wisewave/src/app/native/accounts/YouTube"
 	"wisewave/src/app/native/identity"
@@ -67,7 +68,8 @@ func Run(icon []byte) {
 			}
 		}
 	})
-	playback := player.NewPlayback(music)
+	recorder := reports.New(mygo.App.Version(), mygo.IsDev())
+	playback := player.NewPlayback(music, recorder)
 	trayControl.minimizeToTray.Store(true)
 	discord := integrations.NewDiscord()
 	mygo.App.OnQuit(discord.Close)
@@ -77,7 +79,7 @@ func Run(icon []byte) {
 	spotifyLogin := spotify.NewSpotifyLogin(spotifyAccount)
 	youtubeAccount := player.NewYouTubeAccount(music)
 	youtubeLogin := youtube.NewYouTubeLogin(youtubeAccount)
-	mygo.Bind(music, playback, trayControl, caption, mini, island, discord, mediaSession, spotifyAccount, spotifyLogin, youtubeAccount, youtubeLogin, &system.Clipboard{})
+	mygo.Bind(music, playback, trayControl, caption, mini, island, discord, mediaSession, spotifyAccount, spotifyLogin, youtubeAccount, youtubeLogin, &system.Clipboard{}, system.NewErrorReports(recorder))
 	if err := mygo.Protocol.Handle("audio", player.Audio{Music: music}); err != nil {
 		log.Fatal(err)
 	}
