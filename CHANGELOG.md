@@ -1,3 +1,26 @@
+## [Unreleased]
+
+### Added
+
+* **Performance Mode.** Quiets background visuals and paused playback polling, and uses Windows Efficiency Mode when the app is hidden and playback is idle.
+* **Remove a song from Recents.** Remove a single history entry with confirmation, without deleting it from your library.
+
+### Changed
+
+* **Safer standalone runtime.** HTTP downloads and library rescans require a configured bearer token. The runtime limits browser origins and closes stalled connections.
+
+### Fixed
+
+* **Search shows tracks, albums, artists, and playlists in separate sections.** Missing artist and duration details are filled when available by exact track ID.
+* **Private listening keeps recommendations intact.** It pauses new Recents entries and hides Discord activity without changing the feed.
+* **The mini-player opens faster.** Hover or keyboard focus prepares it, and briefly hidden windows can be reused.
+* **Download and clipboard feedback is clearer.** Downloads show live progress and a completion snackbar; copying no longer offers broken YouTube links for other providers.
+* **More reliable JioSaavn playback.** WiseWave validates stream responses, honors bitrate limits, and refreshes rejected audio links. Song titles and artist names display decoded punctuation and symbols.
+* **Discord activity clears when playback pauses.** WiseWave can reconnect while paused and cancels pending Discord requests when it quits.
+* **Downloads stay saved if the list fails to refresh.** Failed jobs clear their progress state so the queue can continue. Standalone downloads retain their provider IDs in the library and play back from disk.
+* **Artwork colors recover from loading failures.** WiseWave cancels timed-out requests, briefly waits before retrying unavailable covers, and groups nearby colors across the hue boundary.
+* **Recommendation refreshes fetch new results.** If a refresh fails, WiseWave reports it and can keep the previous suggestions visible.
+
 ## [0.1.4] - 2026-12-07
 
 ### Added
