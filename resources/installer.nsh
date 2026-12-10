@@ -11,6 +11,16 @@ DetailsButtonText "Details"
 !include "FileFunc.nsh"
 
 !macro customUnInstall
+  MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
+    "Also delete your WiseWave data from this PC?$\r$\n$\r$\nThis removes your playlists, liked songs, listening history, downloads, settings and error logs. You can't undo this.$\r$\n$\r$\nChoose No to keep your data for next time." \
+    /SD IDNO IDNO keep_wisewave_data
+  ClearErrors
+  ExecWait '"$INSTDIR\WiseWave.exe" --uninstall-delete-data' $0
+  IfErrors warn_wisewave_data
+  StrCmp $0 0 keep_wisewave_data
+warn_wisewave_data:
+  MessageBox MB_OK|MB_ICONEXCLAMATION "Some WiseWave data couldn't be deleted." /SD IDOK
+keep_wisewave_data:
   SetOutPath "$TEMP"
   Delete "$INSTDIR\WiseWave.exe"
   Delete "$INSTDIR\assets\windows-platform.svg"
