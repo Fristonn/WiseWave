@@ -9,10 +9,34 @@ export function discordNamePreset(value: unknown) {
   return discordNames.find((name) => name === value) ?? discordNames[0];
 }
 
+
+export const discordCustomNameLimits = { words: 6, characters: 40 } as const;
+
+export function validateDiscordCustomName(value: unknown) {
+  const raw = typeof value === "string" ? value : "";
+  const name = raw.normalize("NFC").trim().replace(/\s+/gu, " ");
+  const words = name ? name.split(" ").length : 0;
+  const characters = Array.from(name).length;
+  let error = "";
+  if (/[\p{Cc}\p{Cs}\u200B\u200E\u200F\u2028-\u202E\u2060-\u206F\uFEFF]/u.test(raw)) {
+    error = "use plain text without line breaks or hidden characters";
+  } else if (!/[\p{L}\p{N}]/u.test(name)) {
+    error = "enter a name with at least one letter or number";
+  } else if (/(?:\b(?:https?|ftp):|\bwww\.|:\/\/|@everyone\b|@here\b|[<>])/iu.test(name)) {
+    error = "links, mentions, and markup aren't allowed";
+  } else if (words > discordCustomNameLimits.words) {
+    error = "use 6 words or fewer";
+  } else if (characters > discordCustomNameLimits.characters) {
+    error = "use 40 characters or fewer";
+  }
+  return { name, words, characters, error };
+}
+
 export function discordName(value: unknown, customName: unknown) {
   const preset = discordNamePreset(value);
   if (preset !== "Custom") return preset;
-  return typeof customName === "string" ? customName.trim().slice(0, 128) || discordNames[0] : discordNames[0];
+  const validated = validateDiscordCustomName(customName);
+  return validated.error ? discordNames[0] : validated.name;
 }
 
 export function discordLayout(value: unknown) {

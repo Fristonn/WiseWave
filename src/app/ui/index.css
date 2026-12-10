@@ -5772,6 +5772,31 @@ html[data-motion="reduce"] :is(.library, .now-playing) {
   width: 100%;
 }
 
+.settings-discord-name-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.settings-discord-name-limits {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  color: #b3b3b3;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-discord-name-error {
+  margin: 0;
+  color: #ff9e9e;
+  font-size: 11px;
+}
+
+.settings-discord-name-input[aria-invalid="true"] {
+  border-color: #ff9e9e80;
+}
+
 .settings-discord-name-input {
   width: 100%;
   min-width: 0;

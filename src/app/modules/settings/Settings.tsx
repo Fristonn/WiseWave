@@ -30,6 +30,7 @@ import { PROGRESS_STYLES, readProgressStyle, type ProgressStyle } from "../playe
 import { readZoom, setZoom, ZOOM_LEVELS } from "../../shared/zoom";
 import { Equalizer } from "./Equalizer";
 import { SettingsDropdown } from "./SettingsDropdown";
+import { DiscordCustomNameInput } from "./DiscordCustomNameInput";
 import { DeleteConfirmation } from "../player/library/PlaylistMenu";
 import type { LibraryAddNotice } from "../player/library/useLibrary";
 import { YouTubeConnection, YouTubeIcon } from "../accounts/YouTube/YouTubeConnection";
@@ -697,31 +698,7 @@ export function Settings({
         const savedName = typeof st.discordCustomName === "string" ? st.discordCustomName : "";
         return <div className="settings-discord-name">
           {dropdown}
-          {value === "Custom" && <input
-            className="settings-discord-name-input"
-            type="text"
-            aria-label="Custom Listening to text"
-            placeholder="WiseWave"
-            defaultValue={savedName}
-            maxLength={128}
-            onBlur={(event) => {
-              const name = event.currentTarget.value.trim();
-              event.currentTarget.value = name;
-              if (name !== savedName) updateSetting("discordCustomName", name);
-            }}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === "Enter") {
-                event.preventDefault();
-                event.currentTarget.blur();
-              }
-              if (event.key === "Escape") {
-                event.stopPropagation();
-                event.currentTarget.value = savedName;
-                event.currentTarget.blur();
-              }
-            }}
-          />}
+          {value === "Custom" && <DiscordCustomNameInput key={savedName} savedName={savedName} onSave={(name) => updateSetting("discordCustomName", name)} />}
         </div>;
       }
 
