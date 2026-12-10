@@ -449,8 +449,8 @@ function FeedContent({ history, popular, forYou, recommendations, searchQuery, s
   return <>
     <div className="home-hero-wrap">
       <header className="home-hero-greeting">
-        <h2 className="home-hero-hello">{homeGreeting()}</h2>
         <p className="home-hero-date">{homeDateLabel()}</p>
+        <h2 className="home-hero-hello">{homeGreeting()}</h2>
       </header>
       <HomeHeroCarousel tracks={heroTracks} onPlay={onPlay} current={current} playing={playing} />
     </div>

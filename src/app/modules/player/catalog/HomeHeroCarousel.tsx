@@ -12,9 +12,14 @@ const ITEM_SPACING = 8;
 const MIN_SMALL = 40;
 const MAX_SMALL = 56;
 const CORNER_RADIUS = 24;
+const COMPACT_WIDTH = 720;
+const MIN_CENTER_FIT = 0.68;
+const LEFT_HERO_RATIO = 1.42;
 
-type Keyline = { size: number; offset: number; un: number };
-type Strategy = {
+type CardShape = { size: number; offset: number };
+type Keyline = CardShape & { un: number };
+type CenterStrategy = {
+  layout: "center";
   S: number;
   L: number;
   u: number;
@@ -26,15 +31,26 @@ type Strategy = {
   centered: boolean;
   snaps: number[];
 };
+type LeftStrategy = {
+  layout: "left";
+  L: number;
+  u: number;
+  maxScroll: number;
+  snaps: number[];
+  trailing: number[];
+  stops: number[];
+  width: number;
+};
+type Strategy = CenterStrategy | LeftStrategy;
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const clamp = (v: number, a = 0, b = 1) => Math.min(b, Math.max(a, v));
 const kl = (size: number, offset: number, un: number): Keyline => ({ size, offset, un });
 
-function buildStrategy(W: number, n: number, preferred?: number): Strategy | null {
+function buildCenterStrategy(W: number, n: number, preferred?: number): CenterStrategy | null {
   if (!W || !n) return null;
   const S = preferred ? clamp((W - 2 * ITEM_SPACING - preferred) / 2, MIN_SMALL, MAX_SMALL) : MIN_SMALL;
-  const L = W - 2 * S - 2 * ITEM_SPACING;
+  const L = n === 1 ? W : W - 2 * S - 2 * ITEM_SPACING;
   if (L <= S) return null;
   const u = L + ITEM_SPACING;
   const F = S + ITEM_SPACING + L / 2;
@@ -59,13 +75,69 @@ function buildStrategy(W: number, n: number, preferred?: number): Strategy | nul
         : i === n - 1 ? maxScroll
           : i * u + L / 2 - W / 2,
   );
-  return { S, L, u, mid, start, end, maxScroll, shift: L - S, centered, snaps };
+  return { layout: "center", S, L, u, mid, start, end, maxScroll, shift: L - S, centered, snaps };
 }
 
+function coverFitRatio(cardRatio: number, artworkRatio: number) {
+  return Math.min(cardRatio / artworkRatio, artworkRatio / cardRatio);
+}
+
+function buildLeftStrategy(width: number, count: number): LeftStrategy {
+  const target = Math.min(width, HEIGHT * LEFT_HERO_RATIO);
+  let best = { widths: [target], cost: Infinity };
+  for (let large = 1; large <= Math.min(count, Math.ceil(width / target)); large++) {
+    for (const medium of [0, 1]) {
+      const slots = large + medium + 1;
+      if (slots > count) continue;
+      const room = width - (slots - 1) * ITEM_SPACING;
+      const small = clamp((room - (large + medium / 2) * target) / (1 + medium / 2), MIN_SMALL, MAX_SMALL);
+      const focal = (room - (1 + medium / 2) * small) / (large + medium / 2);
+      if (focal <= small || focal > target * 1.12) continue;
+      const cost = Math.abs(focal - target);
+      if (cost >= best.cost) continue;
+      best = { widths: [...Array<number>(large).fill(focal), ...(medium ? [(focal + small) / 2] : []), small], cost };
+    }
+  }
+  if (!Number.isFinite(best.cost) && count > 1) {
+    const slots = Math.min(count, Math.floor((width + ITEM_SPACING) / (target + ITEM_SPACING)));
+    const spare = width - slots * (target + ITEM_SPACING);
+    best.widths = Array<number>(slots).fill(target);
+    if (slots < count && spare >= MIN_SMALL) best.widths.push(Math.min(spare, target));
+  }
+  const [L, ...trailing] = best.widths;
+  const u = L + ITEM_SPACING;
+  const stops = [0];
+  for (const size of trailing) stops.push(stops[stops.length - 1] + size + ITEM_SPACING);
+  return { layout: "left", L, u, maxScroll: Math.max(0, count - 1) * u,
+    snaps: Array.from({ length: count }, (_, i) => i * u), trailing, stops, width };
+}
+
+function leftShapeAt(st: LeftStrategy, offset: number, index: number): CardShape {
+  const last = st.snaps.length - 1;
+  const at = (page: number): CardShape => {
+    const after = Math.min(last - page, st.trailing.length);
+    const before = st.trailing.length - after;
+    const relative = index - page;
+    if (relative < -before) return { size: 0, offset: -ITEM_SPACING / 2 };
+    if (relative > after) return { size: 0, offset: st.width + ITEM_SPACING / 2 };
+    const lead = st.stops[st.trailing.length] - st.stops[after];
+    if (!relative) return { size: st.L, offset: lead + st.L / 2 };
+    const slot = relative > 0 ? relative - 1 : after - relative - 1;
+    const size = st.trailing[slot];
+    const x = relative > 0 ? lead + st.u + st.stops[slot] : st.stops[st.trailing.length] - st.stops[slot + 1];
+    return { size, offset: x + size / 2 };
+  };
+  const progress = clamp(offset / st.u, 0, last);
+  const page = Math.floor(progress);
+  const from = at(page);
+  if (progress === page) return from;
+  const to = at(page + 1);
+  return { size: lerp(from.size, to.size, progress - page), offset: lerp(from.offset, to.offset, progress - page) };
+}
 const lerpList = (a: Keyline[], b: Keyline[], t: number) =>
   a.map((k, i) => kl(lerp(k.size, b[i].size, t), lerp(k.offset, b[i].offset, t), lerp(k.un, b[i].un, t)));
 
-function keylinesAt(st: Strategy, s: number) {
+function keylinesAt(st: CenterStrategy, s: number) {
   if (!st.centered) return st.start;
   if (s < st.shift) return lerpList(st.start, st.mid, s / st.shift);
   if (s > st.maxScroll - st.shift) return lerpList(st.end, st.mid, (st.maxScroll - s) / st.shift);
@@ -126,6 +198,7 @@ export function HomeHeroCarousel({
   const autoPauseUntil = useRef(0);
   const [width, setWidth] = useState(0);
   const [page, setPage] = useState(0);
+  const [artworkRatios, setArtworkRatios] = useState<Record<string, number>>({});
   const slides = items;
   const n = slides.length;
   const reduceMotion = typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -155,7 +228,23 @@ export function HomeHeroCarousel({
     commitWidth(readWidth(el));
   }, [commitWidth, readWidth]);
 
-  const built = useMemo(() => buildStrategy(width, n), [width, n]);
+  const center = useMemo(() => buildCenterStrategy(width, n), [width, n]);
+  const fit = useMemo(() => {
+    if (!center) return 1;
+    const ratios = slides.flatMap(({ album_art_url }) => artworkRatios[album_art_url] ? [artworkRatios[album_art_url]] : []);
+    return Math.min(...(ratios.length ? ratios : [1]).map((ratio) => coverFitRatio(center.L / HEIGHT, ratio)));
+  }, [artworkRatios, center, slides]);
+  const leftAligned = width > COMPACT_WIDTH && fit < MIN_CENTER_FIT;
+  const built = useMemo(() => leftAligned ? buildLeftStrategy(width, n) : center, [center, leftAligned, n, width]);
+  const rememberArtworkRatio = (source: string, image: HTMLImageElement) => {
+    if (!image.naturalWidth || !image.naturalHeight) return;
+    const ratio = image.naturalWidth / image.naturalHeight;
+    setArtworkRatios((previous) => {
+      if (previous[source] === ratio) return previous;
+      const retained = Object.entries(previous).filter(([url]) => slides.some((track) => track.album_art_url === url));
+      return { ...Object.fromEntries(retained), [source]: ratio };
+    });
+  };
   if (built) strategyRef.current = built;
   const cached = strategyRef.current;
   const st = built ?? (cached && cached.snaps.length === n ? cached : null);
@@ -225,7 +314,7 @@ export function HomeHeroCarousel({
     offsetRef.current = raw;
     const s = clamp(raw, 0, st.maxScroll);
     const over = raw - s;
-    const list = keylinesAt(st, s);
+    const list = st.layout === "center" && n > 1 ? keylinesAt(st, s) : null;
     const nextPage = nearestSnap(st.snaps, s);
     const dragging = drag.current.moved;
     const root = rootRef.current;
@@ -235,7 +324,8 @@ export function HomeHeroCarousel({
       if (!el) return;
       el.style.cursor = i === nextPage && !dragging ? "pointer" : "inherit";
       const c = i * st.u + st.L / 2 - s;
-      const { size, offset } = shapeAt(list, c);
+      const { size, offset } = st.layout === "left" ? leftShapeAt(st, s, i)
+        : list ? shapeAt(list, c) : { size: st.L, offset: st.L / 2 };
       el.style.transform = `translate3d(${offset - st.L / 2}px,0,0)`;
       el.style.clipPath = `inset(0 ${(st.L - size) / 2}px round ${CORNER_RADIUS}px)`;
       el.style.visibility = size < 0.5 ? "hidden" : "visible";
@@ -253,7 +343,7 @@ export function HomeHeroCarousel({
       pageRef.current = nextPage;
       setPage(nextPage);
     }
-  }, [st]);
+  }, [n, st]);
 
   useLayoutEffect(() => {
     if (!st) return;
@@ -407,7 +497,7 @@ export function HomeHeroCarousel({
   useEffect(() => {
     if (reduceMotion || n < 2) return;
     const timer = window.setInterval(() => {
-      if (document.hidden || !rootRef.current?.checkVisibility() || performance.now() < autoPauseUntil.current || drag.current.moved) return;
+      if (document.documentElement.dataset.visualsHidden === "true" || !rootRef.current?.checkVisibility() || performance.now() < autoPauseUntil.current || drag.current.moved) return;
       if (targetRef.current < n - 1) goTo(targetRef.current + 1);
     }, AUTO_MS);
     return () => window.clearInterval(timer);
@@ -422,6 +512,8 @@ export function HomeHeroCarousel({
         className="home-hero-viewport"
         role="region"
         aria-roledescription="carousel"
+        data-layout={st?.layout}
+        data-center-fit={Math.round(fit * 100)}
         tabIndex={0}
         style={{ height: HEIGHT }}
         onKeyDown={(e) => {
@@ -454,6 +546,11 @@ export function HomeHeroCarousel({
                     width: st.L,
                     ["--focus" as string]: active ? "1" : "0",
                   }}
+                  onLoadCapture={(event) => {
+                    if (event.target instanceof HTMLImageElement && event.target.closest(".home-hero-art")) {
+                      rememberArtworkRatio(track.album_art_url, event.target);
+                    }
+                  }}
                   onClick={() => {
                     if (drag.current.moved) return;
                     autoPauseUntil.current = performance.now() + AUTO_MS;
@@ -461,9 +558,9 @@ export function HomeHeroCarousel({
                     else goTo(i);
                   }}
                 >
-                  {Math.abs(i - page) <= 2 && <>
-                    <span className="home-hero-backdrop" aria-hidden="true"><Artwork src={track.album_art_url} size={640} /></span>
-                    <Artwork className="home-hero-art" src={track.album_art_url} size={640} />
+                  {Math.abs(i - page) <= (st.layout === "left" ? st.trailing.length + 1 : 2) && <>
+                    <span className="home-hero-backdrop" aria-hidden="true"><Artwork src={track.album_art_url} size={640} allowNonSquare /></span>
+                    <Artwork className="home-hero-art" src={track.album_art_url} size={640} allowNonSquare />
                   </>}
                   <span className="home-hero-scrim" aria-hidden="true" />
                   <span className={`home-hero-copy${active ? " is-visible" : ""}`}>
