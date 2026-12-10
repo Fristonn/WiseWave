@@ -5,6 +5,7 @@ import staticLogo from "../../resources/images/icon.png";
 import { applyZoom, readZoom, setZoom, stepZoom, syncZoom } from "./shared/zoom";
 import { SnackbarProvider } from "./shared/ui/Snackbar";
 import { AccountImportNotifications } from "./modules/accounts/shared/ImportProgress";
+import { events, TrayControl } from "./mygo";
 import "./ui/index.css";
 
 const Player = lazy(() => import("./modules/player/Player").then((module) => ({ default: module.Player })));
@@ -13,9 +14,10 @@ const surface = new URLSearchParams(window.location.search).get("view");
 document.documentElement.dataset.surface = surface || "main";
 
 let performanceMode = false;
+let mainWindowVisible: boolean | undefined;
 const syncVisualVisibility = () => {
-  const background = performanceMode && !document.hasFocus();
-  const hidden = String(document.hidden || background);
+  const hidden = String(mainWindowVisible === undefined ? document.hidden : !mainWindowVisible);
+  const background = performanceMode && hidden === "true";
   const changed = document.documentElement.dataset.visualsHidden !== hidden;
   const backgroundChanged = document.documentElement.dataset.performanceBackground !== String(background);
   document.documentElement.dataset.visualsHidden = hidden;
@@ -24,8 +26,21 @@ const syncVisualVisibility = () => {
   if (changed) document.dispatchEvent(new Event("wisewave-visual-visibility-changed"));
 };
 document.addEventListener("visibilitychange", syncVisualVisibility);
-window.addEventListener("focus", syncVisualVisibility);
-window.addEventListener("blur", syncVisualVisibility);
+if (!surface) {
+  let receivedVisibility = false;
+  const stopVisibility = events.mainWindowVisibilityChanged.on((visible) => {
+    receivedVisibility = true;
+    mainWindowVisible = visible;
+    syncVisualVisibility();
+  });
+  void TrayControl.mainWindowVisible().then((visible) => {
+    if (!receivedVisibility) {
+      mainWindowVisible = visible;
+      syncVisualVisibility();
+    }
+  }).catch(() => {});
+  window.addEventListener("pagehide", stopVisibility, { once: true });
+}
 window.addEventListener("wisewave-settings-changed", (event) => {
   performanceMode = Boolean((event as CustomEvent).detail?.performance);
   syncVisualVisibility();

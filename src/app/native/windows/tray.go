@@ -48,6 +48,12 @@ func (tray *TrayControl) SetWindowPreferences(minimizeToTray, miniWhenMinimized 
 	tray.miniWhenMinimized.Store(miniWhenMinimized)
 }
 
+func (tray *TrayControl) MainWindowVisible() bool {
+	visible := false
+	mygo.RunOnMain(func() { visible = mainWindowVisible(tray.window) })
+	return visible
+}
+
 func (tray *TrayControl) StartupEnabled() bool { return mygo.App.OpenAtLogin() }
 
 func (tray *TrayControl) CheckForUpdates() {

@@ -649,6 +649,9 @@ export const TrayControl = {
   checkForUpdates(): Promise<void> {
     return call("TrayControl.CheckForUpdates");
   },
+  mainWindowVisible(): Promise<boolean> {
+    return call("TrayControl.MainWindowVisible");
+  },
   setIslandEnabled(enabled: boolean): Promise<void> {
     return call("TrayControl.SetIslandEnabled", enabled);
   },
@@ -859,4 +862,5 @@ export const events = {
   miniVisibilityChanged: event<boolean>("mini-visibility-changed"),
   trayAction: event<string>("tray-action"),
   playerFullscreenChanged: event<boolean>("player-fullscreen-changed"),
+  mainWindowVisibilityChanged: event<boolean>("main-window-visibility-changed"),
 } as const;

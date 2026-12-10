@@ -169,7 +169,7 @@ const SETTINGS_SECTIONS: Record<string, SettingSectionDef> = {
         r: [
           { l: "Zoom level", d: "Adjust the size of the interface.", t: "zoom" },
           { k: "motion", l: "Reduce motion", d: "Turn off animations and transitions.", t: "tog" },
-          { k: "performance", l: "Performance mode", d: "Pause visual effects while you use other apps.", t: "tog" },
+          { k: "performance", l: "Performance mode", d: "Reduce background work when WiseWave is minimized or hidden.", t: "tog" },
         ],
       },
       {
