@@ -226,7 +226,22 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 		}
 		if cached == nil || upgrade != nil {
 			onlineCtx, stopOnline := context.WithCancel(ctx)
-			onlineDecoder, onlineBuffer, stream, err := p.openOnlineAudio(onlineCtx, stopOnline, id, limit, song, upgrade)
+			onlineDecoder, onlineBuffer, stream, err := p.openOnlineAudio(onlineCtx, stopOnline, id, limit, song, upgrade, true)
+			var failure *audioLoadFailure
+			if cached == nil && errors.As(err, &failure) && failure.code == "decode_failed" && videoID.MatchString(id) && ctx.Err() == nil {
+				stopOnline()
+				p.music.streams.Invalidate(playbackStreamKey(id, limit))
+				codec := strings.TrimSuffix(failure.codec, "/HLS")
+				if alternate, alternateErr := p.music.resolveAlternativeAudio(ctx, id, limit, codec); alternateErr == nil {
+					alternateCtx, stopAlternate := context.WithCancel(ctx)
+					if alternateDecoder, alternateBuffer, alternateStream, alternateErr := p.openOnlineAudio(alternateCtx, stopAlternate, id, limit, song, alternate, false); alternateErr == nil {
+						onlineDecoder, onlineBuffer, stream, err = alternateDecoder, alternateBuffer, alternateStream, nil
+						stopOnline = stopAlternate
+					} else {
+						stopAlternate()
+					}
+				}
+			}
 			switch {
 			case err != nil:
 				stopOnline()
@@ -330,7 +345,7 @@ func (p *Playback) load(id string, position float64, start bool, song CachedSong
 	return nil
 }
 
-func (p *Playback) openOnlineAudio(ctx context.Context, cancel context.CancelFunc, id string, limit int, song CachedSong, stream *innertube.ResolvedAudioStream) (audio.Decoder, *streamBuffer, *innertube.ResolvedAudioStream, error) {
+func (p *Playback) openOnlineAudio(ctx context.Context, cancel context.CancelFunc, id string, limit int, song CachedSong, stream *innertube.ResolvedAudioStream, allowRefresh bool) (audio.Decoder, *streamBuffer, *innertube.ResolvedAudioStream, error) {
 	streamKey := playbackStreamKey(id, limit)
 	var err error
 	if stream == nil {
@@ -351,6 +366,9 @@ func (p *Playback) openOnlineAudio(ctx context.Context, cancel context.CancelFun
 	if !isHLS && (err != nil || (response != nil && response.StatusCode != http.StatusOK)) {
 		if response != nil {
 			_ = response.Body.Close()
+		}
+		if !allowRefresh {
+			return nil, nil, nil, &audioLoadFailure{code: "load_failed", message: "Audio could not be loaded", cause: audioResponseCause(response, err)}
 		}
 		p.music.streams.Invalidate(streamKey)
 		resolved, resErr := p.resolveStream(ctx, id, limit)
@@ -375,7 +393,7 @@ func (p *Playback) openOnlineAudio(ctx context.Context, cancel context.CancelFun
 	var sb *streamBuffer
 	if isHLS {
 		decoder, err = newHLSAACDecoder(ctx, stream.URL)
-		if err != nil {
+		if err != nil && allowRefresh {
 			p.music.streams.Invalidate(streamKey)
 			if refreshed, refreshErr := p.resolveStream(ctx, id, limit); refreshErr == nil && (refreshed.IsHLS || strings.Contains(strings.ToLower(refreshed.MimeType), "mpegurl")) {
 				stream = refreshed
