@@ -34,17 +34,47 @@ type Engine struct {
 }
 
 func New() *Engine {
+	e := &Engine{client: &http.Client{Timeout: 12 * time.Second}}
+	e.ensureWindow()
+	return e
+}
+
+func (e *Engine) ensureWindow() {
+	if e.window != nil && !e.window.IsDestroyed() {
+		return
+	}
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:       "Runtime",
 		Hidden:      true,
 		SkipTaskbar: true,
 		Page:        mygo.PageOptions{Untrusted: true, Session: mygo.NewEphemeralSession(), BackgroundThrottling: mygo.ThrottlingOff},
 	})
-	engine := &Engine{window: w, ready: make(chan struct{}), client: &http.Client{Timeout: 12 * time.Second}}
+	ready := make(chan struct{})
+	e.window, e.ready = w, ready
+	e.expires = time.Time{}
+	e.visitor, e.session = "", ""
 	var once sync.Once
-	w.Page().OnDOMReady(func() { once.Do(func() { close(engine.ready) }) })
+	w.Page().OnDOMReady(func() { once.Do(func() { close(ready) }) })
 	w.Page().LoadHTML(tokenHTML, "https://wisewave.internal/")
-	return engine
+}
+
+func (e *Engine) ReleaseIdle(stillIdle func() bool) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.window == nil || !stillIdle() {
+		return
+	}
+	w := e.window
+	e.window, e.ready = nil, nil
+	e.expires = time.Time{}
+	e.visitor, e.session = "", ""
+	w.Destroy()
+}
+
+func (e *Engine) Warm() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.ensureWindow()
 }
 
 func (e *Engine) post(ctx context.Context, method string, data any) ([]byte, error) {
@@ -218,6 +248,7 @@ func (e *Engine) Tokens(ctx context.Context, videoID, visitor string) (string, s
 	if visitor == "" {
 		return "", "", errors.New("visitor data unavailable")
 	}
+	e.ensureWindow()
 	if time.Now().After(e.expires) {
 		if err := e.initialize(ctx); err != nil {
 			return "", "", err

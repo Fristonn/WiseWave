@@ -11,6 +11,8 @@
 
 ### Fixed
 
+* **Visible playback controls stay active when the tray menu opens.** Performance Mode now follows the native window visibility, not focus.
+* **Lower idle WebView2 memory.** Performance Mode closes the unused auxiliary view after 30 seconds when WiseWave is minimized or hidden and playback is idle.
 * **Search shows tracks, albums, artists, and playlists in separate sections.** Missing artist and duration details are filled when available by exact track ID.
 * **Private listening keeps recommendations intact.** It pauses new Recents entries and hides Discord activity without changing the feed.
 * **The mini-player opens faster.** Hover or keyboard focus prepares it, and briefly hidden windows can be reused.

@@ -56,6 +56,7 @@ func Run(icon []byte) {
 	caption := &CaptionControls{}
 	mygo.App.OnWindowCreated(observeWindowEfficiency)
 	mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+		efficiency.SetIdleCleanup(nil)
 		efficiency.SetEnabled(false)
 		trayControl.quitting.Store(true)
 	})
@@ -82,6 +83,7 @@ func Run(icon []byte) {
 	}
 	mygo.App.WhenReady(func() {
 		engine = tokens.New()
+		efficiency.SetIdleCleanup(func() { engine.ReleaseIdle(efficiency.IdleForCleanup) })
 		page := mygo.PageOptions{BackgroundThrottling: mygo.ThrottlingOff}
 		if !mygo.IsDev() {
 			page.DevTools = mygo.DevToolsDisabled
@@ -163,11 +165,15 @@ func Run(icon []byte) {
 		})
 		window.OnRestore(func() {
 			island.close()
+			go engine.Warm()
 			if trayControl.autoMini.Swap(false) {
 				mini.Close()
 			}
 		})
-		window.OnShow(island.close)
+		window.OnShow(func() {
+			island.close()
+			go engine.Warm()
+		})
 		window.OnClose(func(event *mygo.CloseEvent) {
 			if !trayControl.quitting.Load() && trayControl.tray != nil && trayControl.minimizeToTray.Load() {
 				event.PreventDefault()

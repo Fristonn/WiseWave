@@ -2,7 +2,9 @@
 
 package efficiency
 
-func Interact() {}
+func SetIdleCleanup(func()) {}
+func IdleForCleanup() bool  { return false }
+func Interact()             {}
 
 func SetEnabled(bool)          {}
 func RunCacheWork(work func()) { work() }
