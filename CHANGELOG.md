@@ -1,5 +1,24 @@
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-12
+
+### Added
+
+* **Error logs in Settings.** Open dated reports under About to see what happened. Use the separate folder button to find the saved files. WiseWave clears reports older than 30 days and trims the oldest first when storage exceeds 100 MB.
+* **Playing mode for Discord.** Show the song title and how much time is left. Listening mode also has a No Name preset that shows the song without a separate app name.
+* **Sidebars on smaller windows.** Open Your Library and Now Playing from the top bar when window space is tight.
+
+### Changed
+
+* **More songs in For You.** Browse up to 36 recommendations arranged in three rows.
+* **Cleaner search results.** Track rows keep their artist links and omit view counts, play counts, and album names. Load more uses a compact button.
+
+### Fixed
+
+* **YouTube playback recovers from rejected and stalled streams.** WiseWave can switch to YouTube’s segmented audio, another compatible format, or the same verified recording from JioSaavn or Gaana.
+* **Manually queued songs play first.** The queue takes priority when a track ends or you skip ahead, including when you started from Recents.
+* **Fixes for smaller windows and keyboard navigation.** The screens you see while signing in fit smaller windows, the Island fits narrow displays, and the mini player controls retain keyboard focus.
+
 ## [0.1.5] - 2026-12-10
 
 ### Added
