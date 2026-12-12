@@ -25,11 +25,24 @@ func MatchPlaybackTrack(ctx context.Context, track models.Track, youtube *innert
 			return found, nil
 		}
 	}
-	if tracks, err := saavn.SearchContext(ctx, query); err == nil {
-		if found := match(tracks); found != nil {
-			return found, nil
-		}
+	if found := MatchSaavnRecording(ctx, track, saavn); found != nil {
+		return found, nil
 	}
+	if found := MatchGaanaRecording(ctx, track, gaana); found != nil {
+		return found, nil
+	}
+	return nil, errors.New("couldn't verify a match for this Spotify track")
+}
+
+func MatchSaavnRecording(ctx context.Context, track models.Track, saavn *jiosaavn.Client) *models.Track {
+	if tracks, err := saavn.SearchContext(ctx, strings.TrimSpace(track.Title+" "+track.Artist)); err == nil {
+		return FindRecordingMatch(track.Title, track.Artist, track.Album, track.DurationSeconds*1000, tracks)
+	}
+	return nil
+}
+
+func MatchGaanaRecording(ctx context.Context, track models.Track, gaana *gaana.Client) *models.Track {
+	query := strings.TrimSpace(track.Title + " " + track.Artist)
 	if tracks, err := gaana.SearchContext(ctx, query); err == nil {
 		var candidates []models.Track
 		checked := 0
@@ -48,11 +61,9 @@ func MatchPlaybackTrack(ctx context.Context, track models.Track, youtube *innert
 				break
 			}
 		}
-		if found := match(candidates); found != nil {
-			return found, nil
-		}
+		return FindRecordingMatch(track.Title, track.Artist, track.Album, track.DurationSeconds*1000, candidates)
 	}
-	return nil, errors.New("couldn't verify a match for this Spotify track")
+	return nil
 }
 
 func (c *Client) ResolvePlaybackStream(ctx context.Context, id string, youtube *innertube.Client, saavn *jiosaavn.Client, gaana *gaana.Client) (*innertube.ResolvedAudioStream, error) {

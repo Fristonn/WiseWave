@@ -5,7 +5,7 @@ import { Music, type CatalogAlbum, type CatalogArtist, type CatalogPlaylist, typ
 import { Artwork } from "../../../shared/ui/Artwork";
 import { MarqueeText } from "../../../shared/ui/MarqueeText";
 import { useSongMenu } from "../shared/SongMenu";
-import { SearchTrackMetadata } from "./SearchTrackMetadata";
+import { ArtistLinks } from "../shared/ArtistLinks";
 import { PlayerAlert } from "../shared/PlayerAlert";
 import { loadSearchSuggest, peekSearchSuggest } from "./searchCache";
 import { SearchSkeleton } from "./SearchSkeleton";
@@ -98,7 +98,6 @@ export function SearchBox({
   const [draft, setDraft] = useState(query);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [preview, setPreview] = useState<Track[]>([]);
-  const [subtitles, setSubtitles] = useState<Record<string, string>>({});
   const [artists, setArtists] = useState<CatalogArtist[]>([]);
   const [albums, setAlbums] = useState<CatalogAlbum[]>([]);
   const [playlists, setPlaylists] = useState<CatalogPlaylist[]>([]);
@@ -207,7 +206,6 @@ export function SearchBox({
     const cached = open && trimmed && !isLink ? peekSearchSuggest(trimmed) : null;
     setSuggestions((cached?.suggestions || []).slice(0, 6));
     setPreview(cached?.tracks || []);
-    setSubtitles(Object.fromEntries((cached?.trackSubtitles || []).map(({ trackId, subtitle }) => [trackId, subtitle])));
     setArtists(cached?.artists || []);
     setAlbums(cached?.albums || []);
     setPlaylists(cached?.playlists || []);
@@ -221,7 +219,6 @@ export function SearchBox({
         if (!active) return;
         setSuggestions((entry.suggestions || []).slice(0, 6));
         setPreview(entry.tracks || []);
-        setSubtitles(Object.fromEntries((entry.trackSubtitles || []).map(({ trackId, subtitle }) => [trackId, subtitle])));
         setArtists(entry.artists || []);
         setAlbums(entry.albums || []);
         setPlaylists(entry.playlists || []);
@@ -528,7 +525,7 @@ export function SearchBox({
                         <span className="search-result-cover"><Artwork src={track.album_art_url} size={48} /><span className="quick-pick-play-overlay" aria-hidden="true"><Play size={16} fill="currentColor" /></span></span>
                         <span className="search-result-info">
                           <strong className="song-menu-title" onContextMenu={(event) => openSongMenu(event, track)}><span className="explicit-title"><ExplicitBadge explicit={track.is_explicit} /><MarqueeText>{track.title}</MarqueeText></span></strong>
-                          <span className="search-result-artist"><MarqueeText><SearchTrackMetadata track={track} subtitle={subtitles[track.id]} onArtist={(artist) => { onArtist?.(artist); setOpen(false); setSelected(-1); }} /></MarqueeText></span>
+                          <span className="search-result-artist"><MarqueeText><ArtistLinks track={track} onOpen={(artist) => { onArtist?.(artist); setOpen(false); setSelected(-1); }} /></MarqueeText></span>
                         </span>
                       </div>
                     </div>

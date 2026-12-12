@@ -53,20 +53,22 @@ func ParseApplicationID(raw string) (ApplicationID, error) {
 }
 
 type State struct {
-	Connect     bool
-	VideoID     string
-	Title       string
-	Artist      string
-	SongURL     string
-	ArtistURL   string
-	ArtworkURL  string
-	Position    time.Duration
-	Duration    time.Duration
-	SeekVersion uint64
-	Playing     bool
-	Name        string
-	Album       string
-	AlbumURL    string
+	Connect      bool
+	VideoID      string
+	Title        string
+	Artist       string
+	SongURL      string
+	ArtistURL    string
+	ArtworkURL   string
+	Position     time.Duration
+	Duration     time.Duration
+	SeekVersion  uint64
+	Playing      bool
+	GameActivity bool
+	SongNameOnly bool
+	Name         string
+	Album        string
+	AlbumURL     string
 }
 
 type Identity struct {
@@ -267,17 +269,19 @@ func (s *Session) run(id ApplicationID, dial dialFunc) {
 }
 
 type activityKey struct {
-	VideoID     string
-	Title       string
-	Artist      string
-	SongURL     string
-	ArtistURL   string
-	ArtworkURL  string
-	Duration    time.Duration
-	SeekVersion uint64
-	Name        string
-	Album       string
-	AlbumURL    string
+	VideoID      string
+	Title        string
+	Artist       string
+	SongURL      string
+	ArtistURL    string
+	ArtworkURL   string
+	Duration     time.Duration
+	SeekVersion  uint64
+	GameActivity bool
+	SongNameOnly bool
+	Name         string
+	Album        string
+	AlbumURL     string
 }
 
 func keyFor(state State) activityKey {
@@ -285,7 +289,7 @@ func keyFor(state State) activityKey {
 		VideoID: state.VideoID, Title: state.Title, Artist: state.Artist,
 		SongURL: state.SongURL, ArtistURL: state.ArtistURL,
 		ArtworkURL: state.ArtworkURL, Duration: state.Duration.Truncate(time.Second), SeekVersion: state.SeekVersion,
-		Name: state.Name, Album: state.Album, AlbumURL: state.AlbumURL,
+		GameActivity: state.GameActivity, SongNameOnly: state.SongNameOnly, Name: state.Name, Album: state.Album, AlbumURL: state.AlbumURL,
 	}
 }
 
@@ -302,7 +306,7 @@ type activity struct {
 }
 
 type timestamps struct {
-	Start int64 `json:"start"`
+	Start int64 `json:"start,omitempty"`
 	End   int64 `json:"end,omitempty"`
 }
 
@@ -314,27 +318,29 @@ type assets struct {
 
 func makeActivity(state State, startedAt int64) *activity {
 	a := &activity{
-		Type:              2,
-		StatusDisplayType: 1,
-		Details:           truncate(state.Title, 128),
-		DetailsURL:        state.SongURL,
-		State:             truncate(state.Artist, 128),
-		StateURL:          state.ArtistURL,
+		State:    truncate(state.Artist, 128),
+		StateURL: state.ArtistURL,
 	}
-	if name := strings.TrimSpace(state.Name); name != "" && name != "WiseWave" {
-		a.Name = truncate(name, 128)
-		a.StatusDisplayType = 0
+	songNameOnly := state.GameActivity || state.SongNameOnly
+	if !state.GameActivity {
+		a.Type = 2
+	}
+	if songNameOnly {
+		a.Name = truncate(strings.TrimSpace(state.Title), 128)
+	} else {
+		a.StatusDisplayType = 1
+		a.Details = truncate(state.Title, 128)
+		a.DetailsURL = state.SongURL
+		if name := strings.TrimSpace(state.Name); name != "" && name != "WiseWave" {
+			a.Name = truncate(name, 128)
+			a.StatusDisplayType = 0
+		}
 	}
 	album := strings.TrimSpace(state.Album)
 	if strings.EqualFold(album, strings.TrimSpace(state.Title)) {
 		album = ""
 	}
-	if state.Position >= 0 {
-		a.Timestamps = &timestamps{Start: startedAt}
-		if state.Duration > 0 {
-			a.Timestamps.End = startedAt + int64(state.Duration/time.Second)
-		}
-	}
+	a.Timestamps = activityTimestamps(state, startedAt)
 	if artworkURL := validArtworkURL(state.ArtworkURL); artworkURL != "" {
 		a.Assets = &assets{
 			LargeImage: artworkURL,
@@ -343,8 +349,29 @@ func makeActivity(state State, startedAt int64) *activity {
 		if album != "" {
 			a.Assets.LargeURL = state.AlbumURL
 		}
+		if songNameOnly && a.Assets.LargeURL == "" {
+			a.Assets.LargeURL = state.SongURL
+		}
 	}
 	return a
+}
+
+func activityTimestamps(state State, startedAt int64) *timestamps {
+	if state.Position < 0 {
+		return nil
+	}
+	if state.GameActivity {
+		if state.Duration <= 0 || state.Position >= state.Duration {
+			return nil
+		}
+		seconds := int64((state.Duration-1)/time.Second) + 1
+		return &timestamps{End: startedAt + seconds}
+	}
+	result := &timestamps{Start: startedAt}
+	if state.Duration > 0 {
+		result.End = startedAt + int64(state.Duration/time.Second)
+	}
+	return result
 }
 
 func validArtworkURL(raw string) string {

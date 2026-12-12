@@ -1,14 +1,13 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback } from "react";
 import { isMyGo } from "mygo-runtime";
-import { Discord, ErrorReports, Playback, TrayControl, events, type DiscordProfile, type SpotifyImportResult, type YouTubeImportResult, type Track } from "../../mygo";
+import { Discord, Playback, TrayControl, events, type DiscordProfile, type SpotifyImportResult, type YouTubeImportResult, type Track } from "../../mygo";
 import { preferredArtworkURL } from "../../shared/ui/Artwork";
 import { Classic } from "../../shared/ui/Classic";
 import { MarqueeText } from "../../shared/ui/MarqueeText";
 import { PlayerAlert } from "../player/shared/PlayerAlert";
 import { clearSearchHistory } from "../player/search/SearchBox";
-import { reportUIError } from "../../shared/errorReports";
 import { useSnackbar } from "../../shared/ui/Snackbar";
-import { AudioLines, BookOpen, Check, ChevronLeft, ChevronRight, CircleHelp, ExternalLink, FolderOpen, LockKeyhole, Mic2, Palette, RefreshCw, Search, X } from "lucide-react";
+import { AudioLines, BookOpen, Check, ChevronLeft, ChevronRight, CircleHelp, ExternalLink, FileText, LockKeyhole, Mic2, Palette, RefreshCw, Search, X } from "lucide-react";
 import { appVersion } from "../../version";
 import appIcon from "../../../../resources/images/icon.png";
 import lyricsLicense from "../../../../resources/licenses/accompanist-lyrics-license.txt?raw";
@@ -26,18 +25,18 @@ import goM4ALicense from "../../../../resources/licenses/go-m4a-license.txt?raw"
 import simdLicense from "../../../../resources/licenses/simd-license.txt?raw";
 import { LYRIC_SOURCES } from "../player/lyric-view/LyricCredit";
 import { ProgressStylePreview } from "../player/playback/ProgressStylePreview";
-import { discordAlbum, discordLayout, discordLayouts, discordName, discordNamePreset, discordNames } from "../player/playback/discordActivity";
+import { discordActivityType, discordActivityTypes, discordAlbum, discordLayout, discordLayouts, discordName, discordNamePreset, discordNames } from "../player/playback/discordActivity";
 import { PROGRESS_STYLES, readProgressStyle, type ProgressStyle } from "../player/playback/progressStyle";
 import { readZoom, setZoom, ZOOM_LEVELS } from "../../shared/zoom";
 import { Equalizer } from "./Equalizer";
+import { ErrorLogs } from "./ErrorLogs";
 import { SettingsDropdown } from "./SettingsDropdown";
-import { DiscordCustomNameInput } from "./DiscordCustomNameInput";
 import { DeleteConfirmation } from "../player/library/PlaylistMenu";
 import type { LibraryAddNotice } from "../player/library/useLibrary";
 import { YouTubeConnection, YouTubeIcon } from "../accounts/YouTube/YouTubeConnection";
 import { SpotifyConnection, SpotifyIcon } from "../accounts/Spotify/SpotifyConnection";
 
-type AboutPage = "about" | "licenses" | "lyrics";
+type AboutPage = "about" | "licenses" | "lyrics" | "error-logs";
 
 function formatTime(value: number) {
   const seconds = Math.max(0, Math.floor(value));
@@ -110,8 +109,8 @@ const DEFAULT_SETTINGS = {
   lyrSize: "Medium",
   lyrOffset: "0 ms",
   dc: true,
+  discordActivityType: "Listening",
   discordName: "WiseWave",
-  discordCustomName: "",
   discordLayout: "Minimal",
   jr: true,
   jrprompt: "After each session",
@@ -265,7 +264,8 @@ const SETTINGS_SECTIONS: Record<string, SettingSectionDef> = {
         h: "Presence",
         r: [
           { k: "dc", l: "Show on Discord", d: "Display your current music activity in your Discord status.", t: "tog" },
-          { k: "discordName", l: "Listening to", d: "Choose a name or enter your own.", t: "dd", o: discordNames },
+          { k: "discordActivityType", l: "Activity type", t: "seg", o: discordActivityTypes },
+          { k: "discordName", l: "Listening to", t: "dd", o: discordNames },
           { k: "discordLayout", l: "Card layout", d: "Choose what appears on your Discord activity card.", t: "dd", o: discordLayouts },
         ],
       },
@@ -353,13 +353,14 @@ export function Settings({
     try {
       const stored = localStorage.getItem("wisewave-settings");
       const parsed = stored ? JSON.parse(stored) : {};
-      ["dcPreset", "dcLine1", "dcLine2", "dcLine3", "dcArt", "dcTime", "dcPause"].forEach((key) => delete parsed[key]);
+      ["dcPreset", "dcLine1", "dcLine2", "dcLine3", "dcArt", "dcTime", "dcPause", "discordPlayingTimeFormat", "discordCustomName"].forEach((key) => delete parsed[key]);
       if (parsed.lyrStyle === "Glow" || parsed.lyrStyle === "Eeriee") parsed.lyrStyle = "Default";
       parsed.progressStyle = readProgressStyle(parsed.progressStyle);
       delete parsed.startup;
       return {
         ...DEFAULT_SETTINGS,
         ...parsed,
+        discordName: discordNamePreset(parsed.discordName),
         auto: typeof autoplay === "boolean" ? autoplay : parsed.auto ?? DEFAULT_SETTINGS.auto,
         dc: typeof discordEnabled === "boolean" ? discordEnabled : parsed.dc ?? DEFAULT_SETTINGS.dc,
       };
@@ -414,24 +415,26 @@ export function Settings({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const mainRef = useRef<HTMLElement | null>(null);
-  const focusAboutPage = useRef(false);
+  const focusAboutPage = useRef<string | null>(null);
   const openAboutPage = (page: AboutPage) => {
-    focusAboutPage.current = true;
+    focusAboutPage.current = page === "about"
+      ? `[data-about-focus="${aboutPage}"]`
+      : "[data-about-focus]";
     setAboutPage(page);
   };
 
   useLayoutEffect(() => {
-    if (!focusAboutPage.current) return;
-    focusAboutPage.current = false;
+    const selector = focusAboutPage.current;
+    if (!selector) return;
+    focusAboutPage.current = null;
     const main = mainRef.current;
     if (!main) return;
     main.scrollTop = 0;
-    main.querySelector<HTMLElement>(".settings-about-panel:not([inert]) [data-about-focus]")?.focus({ preventScroll: true });
+    main.querySelector<HTMLElement>(`.settings-about-panel:not([inert]) ${selector}`)?.focus({ preventScroll: true });
   }, [aboutPage]);
 
   const showSnackbar = useSnackbar();
   const [openingUpdater, setOpeningUpdater] = useState(false);
-  const [openingErrorLogs, setOpeningErrorLogs] = useState(false);
   const [updateStatus, setUpdateStatus] = useState("");
   const updateRequest = useRef<Promise<string> | null>(null);
   const canCheckForUpdates = isMyGo();
@@ -466,18 +469,6 @@ export function Settings({
       showSnackbar({ text: "couldn't open the update window" });
     } finally {
       setOpeningUpdater(false);
-    }
-  };
-
-  const openErrorLogs = async () => {
-    setOpeningErrorLogs(true);
-    try {
-      await ErrorReports.openFolder();
-    } catch {
-      reportUIError("settings", "couldn't open the error logs folder");
-      showSnackbar({ text: "couldn't open the error logs folder" });
-    } finally {
-      setOpeningErrorLogs(false);
     }
   };
 
@@ -650,9 +641,14 @@ export function Settings({
     return !st[dep];
   };
 
+  const gameActivity = discordActivityType(st.discordActivityType) === "Playing";
+  const listeningName = discordName(st.discordName);
+  const showSetting = (row: SettingRowDef) => row.k !== "discordName" || !gameActivity;
+
   const renderControl = (r: SettingRowDef) => {
     if (!r.k && r.t !== "btn" && r.t !== "txt") return null;
-    const val = r.k === "startup" ? startupMode : r.k ? st[r.k] : undefined;
+    const val = r.k === "discordActivityType" ? discordActivityType(st.discordActivityType)
+      : r.k === "startup" ? startupMode : r.k ? st[r.k] : undefined;
 
     switch (r.t) {
       case "tog":
@@ -718,16 +714,10 @@ export function Settings({
         const displayValue = startup && val === null ? "checking?"
           : startup && val === "Unavailable" ? "unavailable"
           : options.find((option) => option.value === value)?.label ?? value;
-        const dropdown = <SettingsDropdown label={r.l} value={value} displayValue={displayValue} options={options}
+        return <SettingsDropdown label={r.l} value={value} displayValue={displayValue} options={options}
           open={openDropdown === key} busy={busy} disabled={busy || (startup && startupMode === "Unavailable")}
           onOpenChange={(open) => setOpenDropdown((current) => open ? key : current === key ? null : current)}
           onSelect={(option) => updateSetting(key, option as SettingsState[typeof key])} />;
-        if (key !== "discordName") return dropdown;
-        const savedName = typeof st.discordCustomName === "string" ? st.discordCustomName : "";
-        return <div className="settings-discord-name">
-          {dropdown}
-          {value === "Custom" && <DiscordCustomNameInput key={savedName} savedName={savedName} onSave={(name) => updateSetting("discordCustomName", name)} />}
-        </div>;
       }
 
       case "time":
@@ -778,7 +768,7 @@ export function Settings({
     const matches: { title: string; rows: SettingRowDef[] }[] = [];
 
     Object.values(SETTINGS_SECTIONS).forEach((section) => {
-      const matchedRows = section.g.flatMap((g) => g.r).filter((r) => {
+      const matchedRows = section.g.flatMap((g) => g.r).filter(showSetting).filter((r) => {
         const text = `${r.l || ""} ${r.d || ""}`.toLowerCase();
         return text.includes(q);
       });
@@ -788,13 +778,15 @@ export function Settings({
     });
 
     const matchesAbout = "about wisewave open source licenses".includes(q);
-    if (!matches.length && !matchesAbout) {
+    const matchesErrorLogs = "error logs reports".includes(q);
+    if (!matches.length && !matchesAbout && !matchesErrorLogs) {
       return <div className="settings-search-empty" role="status">no results found for &quot;{query.trim()}&quot;.</div>;
     }
 
     return (
       <div className="settings-in">
         {matchesAbout && <button className="settings-about-search" type="button" onClick={() => { setQuery(""); setActiveSection("about"); setAboutPage("about"); }}>About WiseWave <ChevronRight size={17} /></button>}
+        {matchesErrorLogs && <button className="settings-about-search" type="button" onClick={() => { setQuery(""); setActiveSection("about"); openAboutPage("error-logs"); }}>Error logs <ChevronRight size={17} /></button>}
         {matches.map((item) => (
           <div key={item.title}>
             <h2>{item.title}</h2>
@@ -814,6 +806,7 @@ export function Settings({
   const headerTitle = query.trim() ? "Search"
     : showAbout && aboutPage === "licenses" ? "Open source licenses"
     : showAbout && aboutPage === "lyrics" ? "Lyrics sources"
+    : showAbout && aboutPage === "error-logs" ? "Error logs"
     : currentSection.t;
 
   const discordPreviewData = useMemo(() => {
@@ -901,8 +894,8 @@ export function Settings({
                     {openingUpdater ? <Classic aria-hidden="true" /> : <><RefreshCw size={16} aria-hidden="true" />Check for updates</>}
                   </button>
                 </section>
-                <button type="button" disabled={!canCheckForUpdates || openingErrorLogs} aria-busy={openingErrorLogs} onClick={() => void openErrorLogs()}><FolderOpen size={21} aria-hidden="true" /><span><strong>View error logs</strong><small>Find out what went wrong, with details saved on this device.</small></span><ChevronRight size={19} aria-hidden="true" /></button>
-                <button type="button" data-about-focus onClick={() => openAboutPage("licenses")}><BookOpen size={21} /><span><strong>Open source licenses</strong><small>Licenses and notices for included components</small></span><ChevronRight size={19} /></button>
+                <button type="button" data-about-focus="error-logs" onClick={() => openAboutPage("error-logs")}><FileText size={21} aria-hidden="true" /><span><strong>View error logs</strong><small>Find out what went wrong, with details saved on this device.</small></span><ChevronRight size={19} aria-hidden="true" /></button>
+                <button type="button" data-about-focus="licenses" onClick={() => openAboutPage("licenses")}><BookOpen size={21} /><span><strong>Open source licenses</strong><small>Licenses and notices for included components</small></span><ChevronRight size={19} /></button>
               </div>
             </div>
             <div className="settings-about-panel" data-about-page="licenses" inert={aboutPage !== "licenses"}>
@@ -927,6 +920,12 @@ export function Settings({
                 <div className="settings-license-list settings-source-list">{Object.entries(LYRIC_SOURCES).map(([id, source]) => <a key={id} href={source.url} target="_blank" rel="noopener noreferrer"><span><strong>{source.name}</strong></span><ExternalLink size={17} /></a>)}</div>
               </div>
             </div>
+            <div className="settings-about-panel" data-about-page="error-logs" inert={aboutPage !== "error-logs"}>
+              <div className="settings-in settings-about-licenses">
+                <button className="settings-about-back" type="button" data-about-focus onClick={() => openAboutPage("about")}><ChevronLeft size={17} aria-hidden="true" />About</button>
+                {aboutPage === "error-logs" && <ErrorLogs />}
+              </div>
+            </div>
           </div>
         ) : query.trim() ? (
           renderSearchResults()
@@ -946,7 +945,7 @@ export function Settings({
                     <div className="discord-account-copy"><MarqueeText className="discord-profile-display-name">{discordProfile.global_name || discordProfile.username}</MarqueeText><MarqueeText className="discord-profile-username">@{discordProfile.username}</MarqueeText></div>
                   </div>
                   <div className={`discord-activity ${!st.dc ? "dim" : ""}`}>
-                    <div className="discord-label">Listening to {discordName(st.discordName, st.discordCustomName)}</div>
+                    {!gameActivity && <div className="discord-label">Listening to{listeningName && ` ${listeningName}`}</div>}
                     <div className="discord-body">
                       {discordPreviewData.artworkSrc && discordPreviewData.artworkSrc !== "wisewave_logo" ? (
                         <img
@@ -975,7 +974,16 @@ export function Settings({
                           <div className="discord-artist">{discordPreviewData.artistText}</div>
                         )}
                         {discordPreviewData.album && <div className="discord-artist">{discordPreviewData.album}</div>}
-                        {track && (
+                        {track && gameActivity && currentDuration > currentPosition && (
+                          <div className="discord-countdown" role="timer" aria-label="Time remaining">
+                            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                              <path fill="currentColor" d="M9.1 8.85A.5.5 0 0 1 9.45 8h5.1a.5.5 0 0 1 .35.85l-.84.85a3.25 3.25 0 0 0 0 4.6l2.06 2.06A3 3 0 0 1 17 18.5v1.01a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5v-1.01a3 3 0 0 1 .88-2.13l2.06-2.06a3.25 3.25 0 0 0 0-4.6l-.84-.85Z" />
+                              <path fill="currentColor" fillRule="evenodd" d="M7 1a3 3 0 0 0-3 3v1.51a6 6 0 0 0 1.76 4.25l2.06 2.06c.1.1.1.26 0 .36l-2.06 2.06A6 6 0 0 0 4 18.5V20a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-1.51a6 6 0 0 0-1.76-4.25l-2.06-2.06a.25.25 0 0 1 0-.36l2.06-2.06A6 6 0 0 0 20 5.5V4a3 3 0 0 0-3-3H7ZM6 4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1.51a4 4 0 0 1-1.17 2.83l-2.07 2.07c-.88.88-.88 2.3 0 3.18l2.07 2.07A4 4 0 0 1 18 18.49V20a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1v-1.51a4 4 0 0 1 1.17-2.83l2.07-2.07c.88-.88.88-2.3 0-3.18L7.17 8.34A4 4 0 0 1 6 5.51V4Z" />
+                            </svg>
+                            <span>{formatTime(Math.ceil(currentDuration - currentPosition))}</span>
+                          </div>
+                        )}
+                        {track && !gameActivity && (
                           <div className="discord-progress">
                             <span>{discordPreviewData.currentTimeText}</span>
                             <span className="discord-line" aria-hidden="true">
@@ -995,7 +1003,7 @@ export function Settings({
                 <div key={group.h}>
                   <h2>{group.h}</h2>
                   <div className="settings-grp">
-                    {group.r.map((row, i) => renderRow(row, i))}
+                    {group.r.filter(showSetting).map((row, i) => renderRow(row, i))}
                   </div>
                 </div>
               ))}

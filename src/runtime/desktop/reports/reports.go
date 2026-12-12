@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -15,7 +16,14 @@ import (
 	"unicode"
 )
 
-const reportLimit = 50
+const (
+	reportLimit               = 50
+	reportMaxAge              = 30 * 24 * time.Hour
+	reportMaxBytes      int64 = 100_000_000
+	reportSweepInterval       = 24 * time.Hour
+	reportReadLimit           = 64 << 10
+	reportTimestamp           = "20060102T150405.000000000Z"
+)
 
 var reportName = regexp.MustCompile("^error-[0-9]{8}T[0-9]{6}\\.[0-9]{9}Z-[0-9a-f]+\\.json$")
 var publicTrackID = regexp.MustCompile("^(?:[A-Za-z0-9_-]{11}|(?:saavn|jiosaavn|gaana):[A-Za-z0-9_-]{1,100})$")
@@ -44,12 +52,22 @@ type Event struct {
 	Playback *Playback `json:"playback,omitempty"`
 }
 
-type systemInfo struct {
+type SystemInfo struct {
 	OS          string `json:"os"`
 	OSVersion   string `json:"os_version,omitempty"`
 	Arch        string `json:"arch"`
 	LogicalCPUs int    `json:"logical_cpus"`
 	MemoryMiB   uint64 `json:"memory_mib,omitempty"`
+}
+
+type Report struct {
+	ID            string     `json:"id,omitempty"`
+	SchemaVersion int        `json:"schema_version"`
+	OccurredAt    string     `json:"occurred_at"`
+	AppVersion    string     `json:"app_version"`
+	Development   bool       `json:"development"`
+	PC            SystemInfo `json:"pc"`
+	Error         Event      `json:"error"`
 }
 
 type entry struct {
@@ -152,10 +170,24 @@ func (r *Recorder) Add(event Event) {
 }
 
 func (r *Recorder) writeReports() {
-	info := systemInfo{OS: runtime.GOOS, Arch: runtime.GOARCH, LogicalCPUs: runtime.NumCPU()}
+	pruneStoredReports()
+	sweep := time.NewTicker(reportSweepInterval)
+	defer sweep.Stop()
+	info := SystemInfo{OS: runtime.GOOS, Arch: runtime.GOARCH, LogicalCPUs: runtime.NumCPU()}
 	addPlatformInfo(&info)
 	recent := make(map[string]time.Time)
-	for next := range r.queue {
+	for {
+		var next entry
+		select {
+		case <-sweep.C:
+			pruneStoredReports()
+			continue
+		case queued, ok := <-r.queue:
+			if !ok {
+				return
+			}
+			next = queued
+		}
 		for key, at := range recent {
 			if next.at.Sub(at) >= 5*time.Second {
 				delete(recent, key)
@@ -176,22 +208,16 @@ func (r *Recorder) writeReports() {
 		if err != nil {
 			continue
 		}
-		var report = struct {
-			SchemaVersion int        `json:"schema_version"`
-			OccurredAt    time.Time  `json:"occurred_at"`
-			AppVersion    string     `json:"app_version"`
-			Development   bool       `json:"development"`
-			PC            systemInfo `json:"pc"`
-			Error         Event      `json:"error"`
-		}{1, next.at, r.version, r.dev, info, event}
+		report := Report{SchemaVersion: 1, OccurredAt: next.at.Format(time.RFC3339Nano),
+			AppVersion: r.version, Development: r.dev, PC: info, Error: event}
 		if writeReport(dir, next.at, report) == nil {
 			recent[key] = next.at
-			pruneReports(dir)
+			pruneReports(dir, time.Now())
 		}
 	}
 }
 
-func writeReport(dir string, at time.Time, report any) error {
+func writeReport(dir string, at time.Time, report Report) error {
 	file, err := os.CreateTemp(dir, ".error-*")
 	if err != nil {
 		return err
@@ -204,22 +230,108 @@ func writeReport(dir string, at time.Time, report any) error {
 	if err := errors.Join(encodeErr, file.Close()); err != nil {
 		return err
 	}
-	name := fmt.Sprintf("error-%s-%x.json", at.UTC().Format("20060102T150405.000000000Z"), filepath.Base(temp)[len(".error-"):])
+	name := fmt.Sprintf("error-%s-%x.json", at.UTC().Format(reportTimestamp), filepath.Base(temp)[len(".error-"):])
 	return os.Rename(temp, filepath.Join(dir, name))
 }
 
-func pruneReports(dir string) {
-	files, err := os.ReadDir(dir)
+func pruneStoredReports() {
+	if dir, err := reportFolder(); err == nil {
+		pruneReports(dir, time.Now())
+	}
+}
+
+func pruneReports(dir string, now time.Time) {
+	reports, err := storedReports(dir)
 	if err != nil {
 		return
 	}
-	names := make([]string, 0, len(files))
-	for _, file := range files {
-		if file.Type().IsRegular() && reportName.MatchString(file.Name()) {
-			names = append(names, file.Name())
+	var totalBytes int64
+	for _, report := range reports {
+		totalBytes += report.Size()
+	}
+
+	cutoff := reportCutoff(now)
+	remaining := len(reports)
+	for _, report := range reports {
+		if report.Name() >= cutoff && totalBytes <= reportMaxBytes && remaining <= reportLimit {
+			break
+		}
+		if err := os.Remove(filepath.Join(dir, report.Name())); err == nil || errors.Is(err, os.ErrNotExist) {
+			totalBytes -= report.Size()
+			remaining--
 		}
 	}
-	for _, name := range names[:max(0, len(names)-reportLimit)] {
-		_ = os.Remove(filepath.Join(dir, name))
+}
+
+func reportCutoff(now time.Time) string {
+	return "error-" + now.Add(-reportMaxAge).UTC().Format(reportTimestamp) + "-"
+}
+
+func storedReports(dir string) ([]os.FileInfo, error) {
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
 	}
+	reports := make([]os.FileInfo, 0, len(files))
+	for _, file := range files {
+		if !reportName.MatchString(file.Name()) {
+			continue
+		}
+		if info, err := file.Info(); err == nil && info.Mode().IsRegular() {
+			reports = append(reports, info)
+		}
+	}
+	return reports, nil
+}
+
+func List() ([]Report, error) {
+	dir, err := reportFolder()
+	if err != nil {
+		return nil, err
+	}
+	files, err := storedReports(dir)
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+
+	cutoff := reportCutoff(time.Now())
+	result := make([]Report, 0, min(len(files), reportLimit))
+	for i := len(files) - 1; i >= 0 && len(result) < reportLimit; i-- {
+		if files[i].Name() < cutoff {
+			break
+		}
+		if files[i].Size() <= reportReadLimit {
+			if report, ok := readReport(root, files[i].Name()); ok {
+				result = append(result, report)
+			}
+		}
+	}
+	return result, nil
+}
+
+func readReport(root *os.Root, name string) (Report, bool) {
+	file, err := root.Open(name)
+	if err != nil {
+		return Report{}, false
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > reportReadLimit {
+		return Report{}, false
+	}
+	data, err := io.ReadAll(io.LimitReader(file, reportReadLimit+1))
+	var report Report
+	if err != nil || len(data) > reportReadLimit || json.Unmarshal(data, &report) != nil || report.SchemaVersion != 1 || report.Error.Code == "" {
+		return Report{}, false
+	}
+	if _, err := time.Parse(time.RFC3339Nano, report.OccurredAt); err != nil {
+		return Report{}, false
+	}
+	report.ID = name
+	return report, true
 }

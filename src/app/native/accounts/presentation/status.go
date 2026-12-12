@@ -22,10 +22,10 @@ func StatusHTML(title, label, accent string) string {
       display: flex;
       justify-content: center;
       align-items: center;
-      height: 100vh;
+      min-height: 100dvh;
       color: #b3b3b3;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      overflow: hidden;
+      overflow: auto;
       user-select: none;
     }
 
@@ -103,6 +103,16 @@ func StatusHTML(title, label, accent string) string {
 
     @keyframes dots {
       to { width: 3ch; }
+    }
+    .loading-container {
+      box-sizing: border-box;
+      width: min(100%%, 360px);
+      padding: 16px;
+    }
+    .shimmer-text { max-width: 100%%; overflow-wrap: anywhere; }
+    @media (prefers-reduced-motion: reduce) {
+      .spinner-inner, .shimmer-text, .shimmer-text::after { animation: none; }
+      .shimmer-text { color: #b3b3b3; -webkit-text-fill-color: currentColor; }
     }
   </style>
 </head>

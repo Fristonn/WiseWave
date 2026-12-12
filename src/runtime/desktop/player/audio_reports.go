@@ -23,6 +23,7 @@ func (e *audioLoadFailure) Error() string { return e.message }
 
 func audioCause(err error) string {
 	var networkError net.Error
+	var status audioHTTPStatus
 	switch {
 	case err == nil:
 		return ""
@@ -36,6 +37,8 @@ func audioCause(err error) string {
 		return "end_of_body"
 	case errors.Is(err, io.ErrNoProgress):
 		return "no_read_progress"
+	case errors.As(err, &status):
+		return "http_" + strconv.Itoa(int(status))
 	case errors.As(err, &networkError):
 		if networkError.Timeout() {
 			return "request_timeout"
@@ -52,6 +55,8 @@ func audioCause(err error) string {
 		return "invalid_media_header"
 	case strings.Contains(message, "exceeds playback limit"):
 		return "oversized_media"
+	case strings.Contains(message, "invalid audio range"):
+		return "invalid_audio_range"
 	default:
 		return "audio_source_error"
 	}

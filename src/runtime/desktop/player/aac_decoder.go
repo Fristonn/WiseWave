@@ -6,6 +6,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"io"
+	"net/url"
+	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -28,8 +30,12 @@ type aacDecoder struct {
 	pcmBuf   []byte
 	mp4      *m4a.Reader
 	pipe     *aacFramePipe
+	packed   *packedHLSReader
 	hls      *hlssource.Client
 	hlsURL   string
+	hlsAgent string
+	hlsCtx   context.Context
+	stopHLS  func() bool
 	waiting  atomic.Bool
 }
 
@@ -55,10 +61,23 @@ func newM4AAACDecoder(data []byte) (*aacDecoder, error) {
 	return d, nil
 }
 
-func newHLSAACDecoder(ctx context.Context, sourceURL string) (*aacDecoder, error) {
-	d := &aacDecoder{hlsURL: sourceURL, length: -1}
+func newHLSAACDecoder(ctx context.Context, sourceURL, userAgent string) (*aacDecoder, error) {
+	if userAgent == "" {
+		userAgent = audioUserAgent
+	}
+	d := &aacDecoder{hlsURL: sourceURL, hlsAgent: userAgent, hlsCtx: ctx, length: -1}
+	var packedErr error
+	if target, err := url.Parse(sourceURL); err == nil && youtubeHLSURL(target) {
+		reader, decoder, err := openPackedHLS(ctx, target, userAgent)
+		if err == nil {
+			info := decoder.Info()
+			d.decoder, d.rate, d.channels, d.packed = decoder, info.SampleRate, info.Channels, reader
+			return d, nil
+		}
+		packedErr = err
+	}
 	if err := d.openHLS(ctx); err != nil {
-		return nil, err
+		return nil, errors.Join(packedErr, err)
 	}
 	return d, nil
 }
@@ -66,7 +85,7 @@ func newHLSAACDecoder(ctx context.Context, sourceURL string) (*aacDecoder, error
 func (d *aacDecoder) openHLS(ctx context.Context) error {
 	pipe := newAACFramePipe()
 	client, err := hlssource.Open(ctx, hlssource.Config{
-		URL: d.hlsURL, UserAgent: audioUserAgent, MaxSegmentBytes: 16 << 20, ReadIdle: 60 * time.Second,
+		URL: d.hlsURL, UserAgent: d.hlsAgent, Timeout: 8 * time.Second, MaxSegmentBytes: 16 << 20, ReadIdle: 60 * time.Second,
 		OnFrame:       func(frame audiostream.Frame) { pipe.push(frame.Data) },
 		OnCodecUpdate: func(audiostream.CodecUpdate) { pipe.fail(errors.New("HLS audio format changed during playback")) },
 	})
@@ -92,6 +111,10 @@ func (d *aacDecoder) openHLS(ctx context.Context) error {
 	}
 	info := decoder.Info()
 	d.decoder, d.rate, d.channels, d.pipe, d.hls = decoder, info.SampleRate, info.Channels, pipe, client
+	d.stopHLS = context.AfterFunc(d.hlsCtx, func() {
+		pipe.fail(d.hlsCtx.Err())
+		_ = client.Close()
+	})
 	return nil
 }
 
@@ -118,7 +141,7 @@ func (d *aacDecoder) Read(samples []float32) (int, error) {
 	} else {
 		d.pcmBuf = d.pcmBuf[:bytesNeeded]
 	}
-	d.waiting.Store(d.hls != nil)
+	d.waiting.Store(d.hls != nil || d.packed != nil)
 	n, err := d.decoder.Read(d.pcmBuf)
 	d.waiting.Store(false)
 	n -= n % (d.channels * 2)
@@ -147,14 +170,29 @@ func (d *aacDecoder) SetPosition(frame int64) error {
 		d.frame = frame - skip
 		return d.discardFrames(skip)
 	}
+	if d.packed != nil {
+		position := time.Duration(frame) * time.Second / time.Duration(d.rate)
+		index := sort.Search(len(d.packed.segments), func(i int) bool {
+			return d.packed.segments[i].start > position
+		}) - 1
+		reader := *d.packed
+		ctx, cancel := context.WithTimeout(d.hlsCtx, 12*time.Second)
+		defer cancel()
+		decoder, err := reader.open(ctx, index)
+		if err != nil {
+			return err
+		}
+		d.decoder, d.packed = decoder, &reader
+		d.frame = int64(reader.segments[index].start.Seconds() * float64(d.rate))
+		return d.discardFrames(frame - d.frame)
+	}
 	if d.hls == nil {
 		return errors.New("AAC stream cannot seek")
 	}
-	_ = d.hls.Close()
-	if d.pipe != nil {
-		d.pipe.fail(io.ErrClosedPipe)
-	}
-	if err := d.openHLS(context.Background()); err != nil {
+	_ = d.Close()
+	ctx, cancel := context.WithTimeout(d.hlsCtx, 12*time.Second)
+	defer cancel()
+	if err := d.openHLS(ctx); err != nil {
 		return err
 	}
 	d.frame = 0
@@ -179,11 +217,9 @@ func (d *aacDecoder) discardFrames(frames int64) error {
 
 func (d *aacDecoder) Close() error {
 	if d.hls != nil {
-		err := d.hls.Close()
-		if d.pipe != nil {
-			_ = d.pipe.Close()
-		}
-		return err
+		d.stopHLS()
+		_ = d.pipe.Close()
+		return d.hls.Close()
 	}
 	return nil
 }

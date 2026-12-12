@@ -38,6 +38,7 @@ type StreamOptions struct {
 	Timeout        time.Duration
 	NativeAudio    bool
 	LowestBitrate  bool
+	HLSOnly        bool
 }
 
 type singleflightCall struct {
@@ -137,7 +138,7 @@ func (c *Client) ResolveAudio(ctx context.Context, videoID string, opts StreamOp
 		return nil, errors.New("youtube: resolve requires video id")
 	}
 
-	flightKey := fmt.Sprintf("%s:%d:%t:%t:%d:%t:%t", videoID, opts.PreferredCodec, opts.RequireCodec, opts.Validate, opts.MaxBitrate, opts.NativeAudio, opts.LowestBitrate)
+	flightKey := fmt.Sprintf("%s:%d:%t:%t:%d:%t:%t:%t", videoID, opts.PreferredCodec, opts.RequireCodec, opts.Validate, opts.MaxBitrate, opts.NativeAudio, opts.LowestBitrate, opts.HLSOnly)
 	return c.flights.DoContext(ctx, flightKey, func() (*ResolvedAudioStream, error) {
 		return c.doResolveAudio(ctx, videoID, opts)
 	})
@@ -154,6 +155,9 @@ func (c *Client) doResolveAudio(ctx context.Context, videoID string, opts Stream
 	c.clientPreference.RLock()
 	preferred := c.preferredClient
 	c.clientPreference.RUnlock()
+	if opts.HLSOnly {
+		preferred = "VISIONOS"
+	}
 
 	var clientList []PlayerClient
 	for _, client := range ExtendedPlayerClients {
@@ -168,7 +172,7 @@ func (c *Client) doResolveAudio(ctx context.Context, videoID string, opts Stream
 		}
 	}
 
-	var lastErr error
+	var failures []error
 	for _, client := range clientList {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -176,46 +180,52 @@ func (c *Client) doResolveAudio(ctx context.Context, videoID string, opts Stream
 
 		stream, err := c.resolveFromPlayerEndpoint(ctx, videoID, client, opts)
 		if err != nil {
-			lastErr = err
+			failures = append(failures, fmt.Errorf("%s player: %w", client.Name, err))
 			continue
 		}
 
 		if opts.Validate {
-			if probeErr := c.probeStream(ctx, stream.URL, client.UserAgent, 0); probeErr != nil {
+			if probeErr := c.probeStream(ctx, stream.URL, client.UserAgent, 0, stream.IsHLS); probeErr != nil {
+				if stream.IsHLS {
+					failures = append(failures, fmt.Errorf("%s HLS: %w", client.Name, probeErr))
+					continue
+				}
 				decoded, decodeErr := c.decryptStream(ctx, stream.URL, "", "")
 				if decodeErr != nil {
-					lastErr = fmt.Errorf("stream validation: %v; cipher: %w", probeErr, decodeErr)
+					failures = append(failures, fmt.Errorf("%s stream validation: %v; cipher: %w", client.Name, probeErr, decodeErr))
 					continue
 				}
 				if decoded == stream.URL {
-					lastErr = probeErr
+					failures = append(failures, fmt.Errorf("%s stream validation: %w", client.Name, probeErr))
 					continue
 				}
-				if retryErr := c.probeStream(ctx, decoded, client.UserAgent, 0); retryErr != nil {
-					lastErr = retryErr
+				if retryErr := c.probeStream(ctx, decoded, client.UserAgent, 0, false); retryErr != nil {
+					failures = append(failures, fmt.Errorf("%s decoded stream validation: %w", client.Name, retryErr))
 					continue
 				}
 				stream.URL = decoded
 			}
 			if client.Name == "ANDROID_VR" && stream.ContentLength > AudioRangeBytes {
 				rangeCtx, rangeCancel := context.WithTimeout(ctx, 4*time.Second)
-				rangeErr := c.probeStream(rangeCtx, stream.URL, client.UserAgent, AudioRangeBytes)
+				rangeErr := c.probeStream(rangeCtx, stream.URL, client.UserAgent, AudioRangeBytes, false)
 				rangeCancel()
 				if rangeErr != nil {
-					lastErr = fmt.Errorf("stream continuation: %w", rangeErr)
+					failures = append(failures, fmt.Errorf("%s stream continuation: %w", client.Name, rangeErr))
 					continue
 				}
 			}
 		}
 
-		c.clientPreference.Lock()
-		c.preferredClient = client.Name
-		c.clientPreference.Unlock()
+		if !stream.IsHLS {
+			c.clientPreference.Lock()
+			c.preferredClient = client.Name
+			c.clientPreference.Unlock()
+		}
 		return stream, nil
 	}
 
-	if lastErr != nil {
-		return nil, fmt.Errorf("unable to resolve playable audio stream for %s: %w", videoID, lastErr)
+	if err := errors.Join(failures...); err != nil {
+		return nil, fmt.Errorf("unable to resolve playable audio stream for %s: %w", videoID, err)
 	}
 	return nil, fmt.Errorf("no playable audio stream found for %s", videoID)
 }
@@ -356,6 +366,9 @@ func (c *Client) resolveFromPlayerEndpoint(ctx context.Context, videoID string, 
 	}
 
 	formats := extractAudioCandidates(streamingData)
+	if opts.HLSOnly {
+		formats = nil
+	}
 	formats = slices.DeleteFunc(formats, func(format map[string]interface{}) bool {
 		mime := strings.ToLower(safeString(format["mimeType"]))
 		if opts.NativeAudio && !supportsNativeAudio(mime) {
@@ -447,11 +460,25 @@ func (c *Client) resolveFromPlayerEndpoint(ctx context.Context, videoID string, 
 	}
 
 	if hlsURL := safeString(streamingData["hlsManifestUrl"]); hlsURL != "" && !opts.RequireCodec {
+		var durationMs int64
+		if details, ok := safeMap(root["videoDetails"]); ok {
+			seconds, _ := strconv.ParseInt(safeString(details["lengthSeconds"]), 10, 32)
+			durationMs = seconds * 1000
+		}
+		expiresAt := parseExpirationTimestamp(hlsURL)
+		if expiresAt == 0 {
+			if _, value, ok := strings.Cut(hlsURL, "/expire/"); ok {
+				seconds, _ := strconv.ParseInt(strings.SplitN(value, "/", 2)[0], 10, 32)
+				expiresAt = seconds * 1000
+			}
+		}
 		return &ResolvedAudioStream{
 			VideoID:     videoID,
 			URL:         hlsURL,
 			MimeType:    "application/x-mpegURL",
-			ExpiresAtMs: time.Now().Add(6 * time.Hour).UnixMilli(),
+			DurationMs:  durationMs,
+			ExpiresAtMs: expiresAt,
+			LoudnessDB:  extractLoudness(root),
 			Codec:       "AAC",
 			IsHLS:       true,
 			UserAgent:   client.UserAgent,
@@ -636,7 +663,7 @@ func extractLoudness(root map[string]interface{}) float64 {
 	return 0
 }
 
-func (c *Client) probeStream(ctx context.Context, mediaURL, userAgent string, offset int64) error {
+func (c *Client) probeStream(ctx context.Context, mediaURL, userAgent string, offset int64, hls bool) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mediaURL, nil)
 	if err != nil {
 		return err
@@ -647,7 +674,7 @@ func (c *Client) probeStream(ctx context.Context, mediaURL, userAgent string, of
 		req.Header.Set("User-Agent", browserUserAgent)
 	}
 	host := req.URL.Hostname()
-	if offset > 0 || host == "googlevideo.com" || strings.HasSuffix(host, ".googlevideo.com") {
+	if !hls && (offset > 0 || host == "googlevideo.com" || strings.HasSuffix(host, ".googlevideo.com")) {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, offset+AudioRangeBytes-1))
 	}
 
@@ -711,7 +738,7 @@ func isValidAudioContainerOrManifest(data []byte, mediaURL, contentType string, 
 	}
 
 	if strings.Contains(ct, "mpegurl") || strings.HasSuffix(strings.Split(mediaURL, "?")[0], ".m3u8") || bytes.HasPrefix(data, []byte("#EXTM3U")) {
-		return true
+		return bytes.HasPrefix(bytes.TrimSpace(data), []byte("#EXTM3U"))
 	}
 
 	if !startsAtZero {

@@ -9,7 +9,8 @@ import { trackDurationLabel } from "../shared/trackDuration";
 import { useSongMenu } from "../shared/SongMenu";
 import { PlayerAlert } from "../shared/PlayerAlert";
 import { SearchSkeleton } from "./SearchSkeleton";
-import { searchSubtitle, SearchTrackMetadata } from "./SearchTrackMetadata";
+import { ArtistLinks } from "../shared/ArtistLinks";
+import { searchSubtitle } from "./SearchTrackMetadata";
 import { loadSearchPage, peekSearchPage, searchPageKey } from "./searchCache";
 
 interface SearchResultsProps {
@@ -188,7 +189,7 @@ export function SearchResults({ query, params, onCategory, current, playing = fa
   const renderEntry = (entry: SearchEntry, best: boolean) => {
     const track = entry.track;
     const subtitle = track && entry.kind !== "episode"
-      ? <SearchTrackMetadata track={track} subtitle={entry.subtitle} onArtist={onArtist} hideCounts />
+      ? <ArtistLinks track={track} onOpen={onArtist} />
       : searchSubtitle(entry.subtitle, entry.kind);
     const playable = Boolean(track);
     const active = Boolean(track && current?.id === track.id);
@@ -271,7 +272,11 @@ export function SearchResults({ query, params, onCategory, current, playing = fa
               </div>
             </section>
           ))}
-          {page.continuation && <button type="button" className="search-chip" disabled={loadingMore === key} onClick={loadMore}>{loadingMore === key ? "loading..." : "Load more"}</button>}
+          {page.continuation && (
+            <button type="button" className="surface-btn search-load-more" disabled={loadingMore === key} aria-busy={loadingMore === key} onClick={loadMore}>
+              {loadingMore === key ? "loading…" : "Load more"}
+            </button>
+          )}
         </div>
       )}
     </div>

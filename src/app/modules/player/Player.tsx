@@ -1,6 +1,6 @@
 import { WindowCaption } from "./shared/WindowCaption";
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, LockKeyhole, LockKeyholeOpen, PanelRight, Play } from "lucide-react";
+import { ChevronLeft, ChevronRight, LockKeyhole, LockKeyholeOpen, PanelLeft, PanelRight, Play } from "lucide-react";
 import { HomeIcon } from "../../shared/ui/icons";
 import { IslandWindow, MiniWindow, Music, TrayControl, events, type PlaylistDetail, type Track } from "../../mygo";
 import { IconButton } from "../../shared/ui/IconButton";
@@ -93,6 +93,30 @@ export function Player() {
   const [nowPlayingSnapCollapsed, setNowPlayingSnapCollapsed] = useState(false);
   const [libraryResizing, setLibraryResizing] = useState(false);
   const [nowPlayingResizing, setNowPlayingResizing] = useState(false);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const libraryToggle = useRef<HTMLButtonElement>(null);
+  const nowPlayingToggle = useRef<HTMLButtonElement>(null);
+  const [drawer, setDrawer] = useState<"library" | "now-playing" | null>(null);
+  const closeDrawer = useCallback(() => {
+    if (!drawer) return;
+    setDrawer(null);
+    (drawer === "library" ? libraryToggle : nowPlayingToggle).current?.focus({ preventScroll: true });
+  }, [drawer]);
+  useLayoutEffect(() => {
+    const workspace = workspaceRef.current;
+    if (!workspace) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width > 1000) setDrawer(null);
+    });
+    observer.observe(workspace);
+    return () => observer.disconnect();
+  }, []);
+  useLayoutEffect(() => {
+    if (!drawer) return;
+    workspaceRef.current?.querySelector<HTMLElement>(drawer === "library"
+      ? ".library [data-drawer-close]"
+      : ".now-playing button[aria-label='Close now playing view']")?.focus({ preventScroll: true });
+  }, [drawer]);
   const library = useLibrary();
   const downloads = useDownloads();
   const savedForTaste = useMemo(() => [
@@ -193,10 +217,12 @@ export function Player() {
   }, [page, pageIndex]);
   const goHistory = useCallback((index: number) => {
     if (index < 0 || index >= pages.length || index === pageIndex) return;
+    setDrawer(null);
     scrollPositions.current[pageIndex] = homeRef.current?.scrollTop ?? 0;
     setPageIndex(index);
   }, [pageIndex, pages.length]);
   const navigate = useCallback((next: Page) => {
+    setDrawer(null);
     if (page.view === next.view && page.query === next.query && page.mix?.id === next.mix?.id && page.artist?.artist_id === next.artist?.artist_id && page.artist?.artist === next.artist?.artist && page.playlistId === next.playlistId && page.albumId === next.albumId) return;
     scrollPositions.current[pageIndex] = homeRef.current?.scrollTop ?? 0;
     scrollPositions.current = [...scrollPositions.current.slice(0, pageIndex + 1), 0];
@@ -344,7 +370,11 @@ export function Player() {
       if (primary && (key === "/" || event.code === "Slash")) { event.preventDefault(); setShortcutsOpen((open) => !open); return; }
       if (event.key === "Escape" && welcomeOpen) return;
       if (event.key === "Escape" && shortcutsOpen) { event.preventDefault(); setShortcutsOpen(false); return; }
-      if (shortcutsOpen || settingsOpen || welcomeOpen) return;
+      if (shortcutsOpen || settingsOpen || welcomeOpen || mediaViewer) return;
+      if (event.key === "Escape" && drawer && !(event.target instanceof Element && event.target.closest('[role="dialog"], [role="menu"]'))) {
+        closeDrawer();
+        return;
+      }
       if (primary && key === "k" && !event.altKey && !event.shiftKey) { event.preventDefault(); const input = document.querySelector<HTMLInputElement>('.search input'); input?.focus(); input?.click(); return; }
       if (!primary && event.altKey && !event.shiftKey && (key === "arrowleft" || key === "arrowright")) {
         event.preventDefault();
@@ -371,22 +401,25 @@ export function Player() {
     <header className="topbar">
       <div className="history-controls"><IconButton label="Go back" disabled={pageIndex === 0} onClick={() => goHistory(pageIndex - 1)}><ChevronLeft /></IconButton><IconButton label="Go forward" disabled={pageIndex >= pages.length - 1} onClick={() => goHistory(pageIndex + 1)}><ChevronRight /></IconButton></div>
       <div className="search-area"><Tooltip label="Home"><button className="home-button" type="button" aria-label="Home" onClick={() => navigate({ view: "home" })}><HomeIcon className="home-icon" /></button></Tooltip><PlayerSearch onArtist={openArtist} onAlbum={openAlbum} onPlaylist={openCatalogPlaylist} onSelect={music.play} query={query} onChange={search} onCommit={bindSearchCommit} /></div>
-      <div className="top-spacer"><Connection music={music} /><Tooltip label={music.privateListening ? "Private listening on" : "Private listening off"}><button className="privacy-trigger" type="button" aria-label="Private listening: pause Recents and hide Discord activity" aria-pressed={music.privateListening} onClick={music.togglePrivateListening}>{music.privateListening ? <LockKeyhole size={20} /> : <LockKeyholeOpen size={20} />}</button></Tooltip><Tooltip label="Settings"><button className="settings-trigger" type="button" aria-label="Settings" aria-pressed={settingsOpen} onPointerEnter={preloadSettings} onFocus={preloadSettings} onClick={() => { setSettingsClicks((value) => value + 1); setSettingsOpen(true); }}><SettingsLottieIcon clicks={settingsClicks} /></button></Tooltip></div>
+      <div className="top-spacer">
+        <button ref={libraryToggle} type="button" className="responsive-panel-toggle" aria-label="Your Library" aria-controls="player-library" aria-expanded={drawer === "library"} onClick={() => drawer === "library" ? closeDrawer() : setDrawer("library")}><PanelLeft size={19} /></button>
+        <button ref={nowPlayingToggle} type="button" className="responsive-panel-toggle" aria-label="Now playing view" aria-controls="player-now-playing" aria-expanded={drawer === "now-playing"} onClick={() => drawer === "now-playing" ? closeDrawer() : setDrawer("now-playing")}><PanelRight size={19} /></button><Connection music={music} /><Tooltip label={music.privateListening ? "Private listening on" : "Private listening off"}><button className="privacy-trigger" type="button" aria-label="Private listening: pause Recents and hide Discord activity" aria-pressed={music.privateListening} onClick={music.togglePrivateListening}>{music.privateListening ? <LockKeyhole size={20} /> : <LockKeyholeOpen size={20} />}</button></Tooltip><Tooltip label="Settings"><button className="settings-trigger" type="button" aria-label="Settings" aria-pressed={settingsOpen} onPointerEnter={preloadSettings} onFocus={preloadSettings} onClick={() => { setSettingsClicks((value) => value + 1); setSettingsOpen(true); }}><SettingsLottieIcon clicks={settingsClicks} /></button></Tooltip></div>
       <WindowCaption blocked={fullscreen || settingsOpen || mediaViewer || shortcutsOpen || welcomeOpen} />
     </header>
-    <div className="workspace">
-      <><PlayerLibrary downloadCount={downloads.saved.length} downloadingCount={downloadingCount} width={libraryWidth} snapCollapsed={librarySnapCollapsed} resizing={libraryResizing} liked={library.liked} playlists={library.playlists} active={page.playlistId || page.view} onOpen={openLibrary} onCreate={createLibraryPlaylist} /><ResizeHandle label="library sidebar" min={280} max={420} value={libraryWidth} onChange={setLibraryWidth} onDraggingChange={setLibraryResizing} snapCollapsed={librarySnapCollapsed} onSnapChange={setLibrarySnapCollapsed} /></>
-      <section ref={homeRef} className="home-view player-scroll">
+    <div ref={workspaceRef} className="workspace" data-drawer={drawer || undefined}>
+      {drawer && <button className="responsive-drawer-backdrop" type="button" tabIndex={-1} aria-label="Close sidebar" onClick={closeDrawer} />}
+      <><PlayerLibrary downloadCount={downloads.saved.length} downloadingCount={downloadingCount} width={libraryWidth} snapCollapsed={librarySnapCollapsed && drawer !== "library"} onCloseDrawer={drawer === "library" ? closeDrawer : undefined} resizing={libraryResizing} liked={library.liked} playlists={library.playlists} active={page.playlistId || page.view} onOpen={openLibrary} onCreate={createLibraryPlaylist} /><ResizeHandle label="library sidebar" min={280} max={420} value={libraryWidth} onChange={setLibraryWidth} onDraggingChange={setLibraryResizing} snapCollapsed={librarySnapCollapsed} onSnapChange={setLibrarySnapCollapsed} /></>
+      <section ref={homeRef} className="home-view player-scroll" inert={Boolean(drawer)}>
         {page.view === "downloads" ? <DownloadsPage saved={downloads.saved} jobs={downloads.jobs} loading={downloads.loading} error={downloads.error} onReload={downloads.reload} onRetry={downloads.download} onPlay={music.play} onArtist={openArtist} current={music.track} playing={music.playing} /> : page.view === "album" && page.albumId ? <AlbumPage id={page.albumId} onBack={goBack} onPlay={music.play} onArtist={openArtist} current={music.track} playing={music.playing} /> : page.view === "liked" || (page.view === "playlist" && selectedPlaylist) ? <CollectionPage onBack={goBack} key={page.playlistId || page.view} kind={page.view === "liked" ? "liked" : "playlist"} playlist={selectedPlaylist} onArtist={openArtist} onAlbum={openAlbum} onAddTrack={library.add} savedTrackIds={savedTrackIds} tracks={page.view === "liked" ? library.liked : selectedPlaylist?.tracks || []} onPlay={music.play} current={music.track} playing={music.playing} /> : page.view === "playlist" && page.playlistId ? <CatalogPlaylistPage id={page.playlistId} initialData={playlistPreview?.id === page.playlistId ? playlistPreview : undefined} onBack={goBack} onPlay={music.play} onArtist={openArtist} current={music.track} playing={music.playing} /> : page.view === "artist" && page.artist ? <ArtistPage key={page.artist.artist_id || page.artist.artist} id={page.artist.artist_id || ""} name={page.artist.artist} onBack={goBack} onPlay={music.play} onArtist={openArtist} onAlbum={openAlbum} current={music.track} playing={music.playing} /> : lyricsOpen && music.track ? <Lyrics credit={music.lyricsCredit} seekVersion={music.seekVersion} lines={music.lyrics} plain={music.plainLyrics} loading={music.lyricsLoading} position={music.position} duration={music.duration} playing={music.lyricsPlaying && !fullscreen} track={music.track} onSeek={music.seek} /> : <Feed history={music.history} popular={music.popular} forYou={music.forYou} recommendations={music.recommendations} searchQuery={query.trim()} searchParams={page.searchParams || ""} onSearchCategory={setSearchCategory} onPlay={(track, tracks, options) => { if (query.trim()) saveSearch.current(query); music.play(track, tracks, options); }} mix={page.view === "mix" ? page.mix || null : null} onMix={(mix) => navigate(mix ? { view: "mix", mix } : { view: "home" })} onBack={goBack} onArtist={(artist) => { if (query.trim()) saveSearch.current(query); navigate({ view: "artist", artist }); }} onAlbum={(albumId) => { if (query.trim()) saveSearch.current(query); navigate({ view: "album", albumId }); }} onPlaylist={(playlistId) => { if (query.trim()) saveSearch.current(query); navigate({ view: "playlist", playlistId }); }} liked={library.liked} playlists={library.playlists} onLike={library.toggleLike} onAdd={library.add} current={music.track} playing={music.playing} queue={music.queue} onQueue={(track) => { if (query.trim()) saveSearch.current(query); music.setQueue((items) => items.some((item) => item.id === track.id) ? items : [...items, track]); }} />}
       </section>
       <ResizeHandle invert label="now playing sidebar" min={240} max={480} value={nowPlayingWidth} onChange={setNowPlayingWidth} onDraggingChange={setNowPlayingResizing} snapCollapsed={nowPlayingSnapCollapsed} onSnapChange={setNowPlayingSnapCollapsed} />
-      <aside className={`now-playing${nowPlayingResizing ? " resizing" : ""}`} style={{ width: nowPlayingSnapCollapsed ? 0 : nowPlayingWidth }} inert={nowPlayingSnapCollapsed}>
+      <aside id="player-now-playing" aria-label="Now playing" className={`now-playing${nowPlayingResizing ? " resizing" : ""}`} style={{ width: nowPlayingSnapCollapsed && drawer !== "now-playing" ? 0 : nowPlayingWidth }} inert={nowPlayingSnapCollapsed && drawer !== "now-playing"}>
         <div className="now-playing-content player-scroll">
           {music.track ? <div className="now-track">
             <div className="now-hero">
               <NowPlayingArtwork track={music.track} playing={music.playing && !fullscreen} onOpen={openMediaViewer} />
               <div className="now-heading now-heading-overlay">
-                <IconButton label="Close now playing view" onClick={() => setNowPlayingSnapCollapsed(true)}><PanelRight size={16} /></IconButton>
+                <IconButton label="Close now playing view" onClick={() => drawer === "now-playing" ? closeDrawer() : setNowPlayingSnapCollapsed(true)}><PanelRight size={16} /></IconButton>
                 <strong>Now playing</strong>
               </div>
             </div>
@@ -399,7 +432,7 @@ export function Player() {
             <div className="now-track-rest">
               <NowPlayingArtist track={music.track} onArtist={openArtist} />
             </div>
-          </div> : <div className="now-heading"><IconButton label="Close now playing view" onClick={() => setNowPlayingSnapCollapsed(true)}><PanelRight size={16} /></IconButton><strong>Now playing</strong></div>}
+          </div> : <div className="now-heading"><IconButton label="Close now playing view" onClick={() => drawer === "now-playing" ? closeDrawer() : setNowPlayingSnapCollapsed(true)}><PanelRight size={16} /></IconButton><strong>Now playing</strong></div>}
         </div>
       </aside>
     </div>

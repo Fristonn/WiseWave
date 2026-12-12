@@ -7,7 +7,7 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-func addPlatformInfo(info *systemInfo) {
+func addPlatformInfo(info *SystemInfo) {
 	version := windows.RtlGetVersion()
 	info.OSVersion = fmt.Sprintf("%d.%d.%d", version.MajorVersion, version.MinorVersion, version.BuildNumber)
 	status := struct {

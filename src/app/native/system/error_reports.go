@@ -43,3 +43,7 @@ func (e *ErrorReports) OpenFolder() error {
 	}
 	return nil
 }
+
+func (e *ErrorReports) List() ([]reports.Report, error) {
+	return reports.List()
+}

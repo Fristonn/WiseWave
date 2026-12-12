@@ -2,4 +2,4 @@
 
 package reports
 
-func addPlatformInfo(*systemInfo) {}
+func addPlatformInfo(*SystemInfo) {}

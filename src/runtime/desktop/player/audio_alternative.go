@@ -2,40 +2,37 @@ package player
 
 import (
 	"context"
-	"errors"
 	"time"
 
+	"wisewave-runtime/internal/external/spotify"
 	"wisewave-runtime/internal/innertube"
+	"wisewave-runtime/internal/models"
 )
 
-func (m *Music) resolveAlternativeAudio(ctx context.Context, id string, maxBitrate int, failedCodec string) (*innertube.ResolvedAudioStream, error) {
-	if !videoID.MatchString(id) {
-		return nil, errors.New("alternative audio is unavailable for this source")
-	}
-
-	var alternate innertube.AudioCodec
+func playbackAlternatives(limit int, failedCodec string) []innertube.StreamOptions {
+	attempts := []innertube.StreamOptions{{HLSOnly: true, Validate: true, Timeout: 6 * time.Second}}
 	switch failedCodec {
 	case "Opus":
-		alternate = innertube.CodecAAC
-	case "AAC":
-		alternate = innertube.CodecOpus
-	default:
-		return nil, errors.New("alternative audio is unavailable for this format")
+		attempts = append(attempts, innertube.StreamOptions{PreferredCodec: innertube.CodecAAC, RequireCodec: true, Validate: true, MaxBitrate: limit, NativeAudio: true, Timeout: 6 * time.Second})
+	case "AAC", "AAC/HLS":
+		attempts = append(attempts, innertube.StreamOptions{PreferredCodec: innertube.CodecOpus, RequireCodec: true, Validate: true, MaxBitrate: limit, NativeAudio: true, Timeout: 6 * time.Second})
 	}
+	return attempts
+}
 
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+func (m *Music) matchAlternateProvider(ctx context.Context, track models.Track, provider string) *models.Track {
+	if track.DurationSeconds <= 0 || track.DurationSeconds > 86400 ||
+		!spotify.SameRecordingIdentity(track.Title, track.Artist, track.Title, track.Artist) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
-	options := innertube.StreamOptions{
-		PreferredCodec: alternate,
-		RequireCodec:   true,
-		Validate:       true,
-		MaxBitrate:     maxBitrate,
-		NativeAudio:    true,
-		Timeout:        4 * time.Second,
+	switch provider {
+	case "saavn":
+		return spotify.MatchSaavnRecording(ctx, track, m.saavn)
+	case "gaana":
+		return spotify.MatchGaanaRecording(ctx, track, m.gaana)
+	default:
+		return nil
 	}
-	stream, err := m.client.ResolveAudio(ctx, id, options)
-	if err == nil || ctx.Err() != nil {
-		return stream, err
-	}
-	return m.client.ResolveAudio(ctx, id, options)
 }

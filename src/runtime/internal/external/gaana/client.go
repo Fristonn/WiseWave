@@ -125,6 +125,9 @@ func parseTrack(row map[string]interface{}, slug string) *models.Track {
 	if artist == "" {
 		artist = extractString(row, "sti")
 	}
+	if artist == "" {
+		artist = "Unknown Artist"
+	}
 	duration := extractInt(row, "duration")
 	return &models.Track{
 		ID:              "gaana:" + slug,
@@ -345,9 +348,6 @@ func synthesizeGaanaVectors() ([]byte, []byte) {
 }
 
 func extractArtists(val interface{}) string {
-	if val == nil {
-		return "Unknown Artist"
-	}
 	if arr, ok := val.([]interface{}); ok {
 		var names []string
 		for _, item := range arr {
@@ -361,7 +361,7 @@ func extractArtists(val interface{}) string {
 			return strings.Join(names, ", ")
 		}
 	}
-	return "Unknown Artist"
+	return ""
 }
 
 func extractString(m map[string]interface{}, keys ...string) string {

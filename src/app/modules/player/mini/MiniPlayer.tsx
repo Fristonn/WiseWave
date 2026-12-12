@@ -332,7 +332,7 @@ export function MiniPlayer() {
   };
 
   const handleActionClick = (action: string, event: React.MouseEvent) => {
-    (event.currentTarget as HTMLElement).blur();
+    if (event.detail > 0) (event.currentTarget as HTMLElement).blur();
     send(action);
   };
 

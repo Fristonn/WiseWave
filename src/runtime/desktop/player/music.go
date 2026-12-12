@@ -224,7 +224,7 @@ func (m *Music) SearchPage(query, params, continuation string) (*innertube.Searc
 }
 
 func (m *Music) Popular() ([]models.Track, error) {
-	tracks, err := m.client.Popular()
+	tracks, err := m.client.PopularTracks(40)
 	if err != nil {
 		return nil, errors.New("Popular music is unavailable")
 	}

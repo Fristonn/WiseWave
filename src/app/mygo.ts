@@ -97,6 +97,7 @@ export interface DiscordState {
   duration: number;
   seek_version: number;
   playing: boolean;
+  game_activity?: boolean;
   presence_name?: string;
   album?: string;
   album_id?: string;
@@ -129,6 +130,15 @@ export interface EarlierListening {
   completed: number;
   lastPlayed: number;
   days: number[][];
+}
+
+export interface Event {
+  source: string;
+  code: string;
+  message?: string;
+  cause?: string;
+  song?: Song;
+  playback?: Playback;
 }
 
 export interface IslandCommand {
@@ -229,6 +239,13 @@ export interface OfflineTrack {
   album_art_url: string;
 }
 
+export interface Playback {
+  position_seconds: number;
+  duration_seconds?: number;
+  codec?: string;
+  bitrate_bps?: number;
+}
+
 export interface PlaybackState {
   track_id: string;
   duration: number;
@@ -273,6 +290,16 @@ export interface Record {
   lines?: Line[];
 }
 
+export interface Report {
+  id?: string;
+  schema_version: number;
+  occurred_at: string;
+  app_version: string;
+  development: boolean;
+  pc: SystemInfo;
+  error: Event;
+}
+
 export interface SearchEntry {
   id: string;
   kind: string;
@@ -312,6 +339,13 @@ export interface SearchPreview {
 export interface SearchTrackSubtitle {
   trackId: string;
   subtitle: string;
+}
+
+export interface Song {
+  id: string;
+  title?: string;
+  artist?: string;
+  provider: string;
 }
 
 export interface SongPage {
@@ -397,6 +431,14 @@ export interface Syllable {
   start_time_ms: number;
   end_time_ms: number;
   text: string;
+}
+
+export interface SystemInfo {
+  os: string;
+  os_version?: string;
+  arch: string;
+  logical_cpus: number;
+  memory_mib?: number;
 }
 
 export interface Track {
@@ -844,6 +886,9 @@ export const Clipboard = {
 } as const;
 
 export const ErrorReports = {
+  list(): Promise<Report[]> {
+    return call("ErrorReports.List");
+  },
   openFolder(): Promise<void> {
     return call("ErrorReports.OpenFolder");
   },

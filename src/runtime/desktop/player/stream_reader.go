@@ -25,6 +25,12 @@ const (
 	audioRetryDelay   = 250 * time.Millisecond
 )
 
+type audioHTTPStatus int
+
+func (status audioHTTPStatus) Error() string {
+	return fmt.Sprintf("audio request returned HTTP %d", status)
+}
+
 func openResolvedAudio(ctx context.Context, client *http.Client, stream *innertube.ResolvedAudioStream) (*http.Response, error) {
 	userAgent := stream.UserAgent
 	if userAgent == "" {
@@ -97,9 +103,17 @@ type audioResponseBody struct {
 }
 
 func (body *audioResponseBody) Read(buffer []byte) (int, error) {
-	timer := time.AfterFunc(audioReadIdle, body.cancel)
-	defer timer.Stop()
-	return body.ReadCloser.Read(buffer)
+	timedOut := make(chan struct{})
+	timer := time.AfterFunc(audioReadIdle, func() {
+		body.cancel()
+		close(timedOut)
+	})
+	n, err := body.ReadCloser.Read(buffer)
+	if !timer.Stop() {
+		<-timedOut
+		return n, context.DeadlineExceeded
+	}
+	return n, err
 }
 
 func (body *audioResponseBody) Close() error {
@@ -257,7 +271,11 @@ func (r *audioRangeReader) openNext() (bool, error) {
 		status := response.StatusCode
 		retryable := status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status == http.StatusInternalServerError ||
 			status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
-		return retryable, fmt.Errorf("audio range returned HTTP %d", status)
+		return retryable, audioHTTPStatus(status)
+	}
+	if isUMPResponse(response) {
+		_ = response.Body.Close()
+		return false, errors.New("unsupported UMP audio range")
 	}
 	actualStart, end, total, ok := parseAudioContentRange(response.Header.Get("Content-Range"), r.streamURL)
 	if !ok || actualStart != start || end > requestedEnd || total != r.total {

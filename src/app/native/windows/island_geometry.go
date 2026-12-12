@@ -9,8 +9,9 @@ type islandGeometry struct {
 }
 
 func newIslandGeometry(viewport, phase float32) islandGeometry {
-	width := 200 + 200*phase
-	return islandGeometry{X: (viewport - width) / 2, W: width, H: 42 + 158*phase, Radius: 21 + 7*phase, Shoulder: 16 * phase}
+	shoulder := min(16*max(0, phase), viewport/8)
+	width := min(200+200*phase, max(1, viewport-2*shoulder))
+	return islandGeometry{X: (viewport - width) / 2, W: width, H: 42 + 158*phase, Radius: min(21+7*phase, width/2), Shoulder: shoulder}
 }
 
 func (geometry islandGeometry) outline() []ui.Point {

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Check, ListFilter, ListMusic, Plus, Search } from "lucide-react";
+import { Check, ListFilter, ListMusic, PanelLeft, Plus, Search } from "lucide-react";
 import type { LibraryTrack, Playlist } from "./useLibrary";
 import { PlaylistArtwork, PlaylistArtworkPlaceholder } from "./PlaylistArtwork";
 import { Tooltip } from "../../../shared/ui/Tooltip";
@@ -30,7 +30,7 @@ function tracksMeta(tracks: LibraryTrack[]) {
   return `${songs} ${songs === 1 ? "song" : "songs"} of ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
 }
 
-export function Library({ width, snapCollapsed, resizing, liked, playlists, active, onOpen, onCreate, downloadCount, downloadingCount }: { width: number; snapCollapsed: boolean; resizing: boolean; liked: LibraryTrack[]; playlists: Playlist[]; active: string; onOpen: (id: string) => void; onCreate: (name: string, description: string, cover?: string) => void; downloadCount: number; downloadingCount: number }) {
+export function Library({ width, snapCollapsed, onCloseDrawer, resizing, liked, playlists, active, onOpen, onCreate, downloadCount, downloadingCount }: { width: number; snapCollapsed: boolean; onCloseDrawer?: () => void; resizing: boolean; liked: LibraryTrack[]; playlists: Playlist[]; active: string; onOpen: (id: string) => void; onCreate: (name: string, description: string, cover?: string) => void; downloadCount: number; downloadingCount: number }) {
   const openPlaylistMenu = usePlaylistMenu();
   const [searchOpen, setSearchOpen] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -88,8 +88,8 @@ export function Library({ width, snapCollapsed, resizing, liked, playlists, acti
   if (sort === "Longest") visible.sort((a, b) => compareDuration(a, b, -1));
   if (sort === "Shortest") visible.sort((a, b) => compareDuration(a, b, 1));
 
-  return <aside className={`library${resizing ? " resizing" : ""}`} style={{ width: snapCollapsed ? 0 : width }} inert={snapCollapsed}>
-    <div className="library-heading"><span>Your Library</span><div className="library-actions"><Tooltip label="Create playlist"><button className="surface-btn" type="button" onClick={() => setCreating(true)}><Plus size={14} />Create</button></Tooltip></div></div>
+  return <aside id="player-library" aria-label="Your Library" className={`library${resizing ? " resizing" : ""}`} style={{ width: snapCollapsed ? 0 : width }} inert={snapCollapsed}>
+    <div className="library-heading"><span className="library-heading-title">{onCloseDrawer && <button className="responsive-panel-toggle" type="button" aria-label="Close library" data-drawer-close onClick={onCloseDrawer}><PanelLeft size={17} /></button>}Your Library</span><div className="library-actions"><Tooltip label="Create playlist"><button className="surface-btn" type="button" onClick={() => setCreating(true)}><Plus size={14} />Create</button></Tooltip></div></div>
     <div className="library-tools">
       <div className={`library-search ${searchOpen ? "open" : ""}`}>
         <IconButton label="Search in library" onClick={() => { setSortOpen(false); setSearchOpen((open) => !open); }}><Search size={16} /></IconButton>

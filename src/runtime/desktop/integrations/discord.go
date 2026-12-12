@@ -25,20 +25,21 @@ func isSingleArtist(artist string) bool {
 const discordPresenceApplicationID = "1560537420376707092"
 
 type DiscordState struct {
-	TrackID     string  `json:"track_id"`
-	Title       string  `json:"title"`
-	Artist      string  `json:"artist"`
-	ArtistID    string  `json:"artist_id"`
-	ArtworkURL  string  `json:"artwork_url"`
-	Position    float64 `json:"position"`
-	Duration    float64 `json:"duration"`
-	SeekVersion uint64  `json:"seek_version"`
-	Playing     bool    `json:"playing"`
-	Name        string  `json:"presence_name,omitempty"`
-	Album       string  `json:"album,omitempty"`
-	AlbumID     string  `json:"album_id,omitempty"`
-	ButtonLabel string  `json:"button_label,omitempty"`
-	ButtonURL   string  `json:"button_url,omitempty"`
+	TrackID      string  `json:"track_id"`
+	Title        string  `json:"title"`
+	Artist       string  `json:"artist"`
+	ArtistID     string  `json:"artist_id"`
+	ArtworkURL   string  `json:"artwork_url"`
+	Position     float64 `json:"position"`
+	Duration     float64 `json:"duration"`
+	SeekVersion  uint64  `json:"seek_version"`
+	Playing      bool    `json:"playing"`
+	GameActivity bool    `json:"game_activity,omitempty"`
+	Name         *string `json:"presence_name,omitempty"`
+	Album        string  `json:"album,omitempty"`
+	AlbumID      string  `json:"album_id,omitempty"`
+	ButtonLabel  string  `json:"button_label,omitempty"`
+	ButtonURL    string  `json:"button_url,omitempty"`
 }
 
 type DiscordProfile struct {
@@ -146,21 +147,27 @@ func (d *Discord) Update(state DiscordState) {
 		albumURL = innertube.BrowseURL(state.AlbumID)
 	}
 
+	name := ""
+	if state.Name != nil {
+		name = *state.Name
+	}
 	d.session.Update(discord.State{
-		Connect:     true,
-		VideoID:     state.TrackID,
-		Title:       state.Title,
-		Artist:      state.Artist,
-		SongURL:     songURL,
-		ArtistURL:   artistURL,
-		ArtworkURL:  state.ArtworkURL,
-		Position:    time.Duration(state.Position * float64(time.Second)),
-		Duration:    time.Duration(state.Duration * float64(time.Second)),
-		SeekVersion: state.SeekVersion,
-		Playing:     state.Playing,
-		Name:        state.Name,
-		Album:       state.Album,
-		AlbumURL:    albumURL,
+		Connect:      true,
+		VideoID:      state.TrackID,
+		Title:        state.Title,
+		Artist:       state.Artist,
+		SongURL:      songURL,
+		ArtistURL:    artistURL,
+		ArtworkURL:   state.ArtworkURL,
+		Position:     time.Duration(state.Position * float64(time.Second)),
+		Duration:     time.Duration(state.Duration * float64(time.Second)),
+		SeekVersion:  state.SeekVersion,
+		Playing:      state.Playing,
+		GameActivity: state.GameActivity,
+		Name:         name,
+		SongNameOnly: state.Name != nil && name == "",
+		Album:        state.Album,
+		AlbumURL:     albumURL,
 	})
 }
 

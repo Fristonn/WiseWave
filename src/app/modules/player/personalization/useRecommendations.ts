@@ -6,6 +6,7 @@ import { cacheRelations, cachedRelations, diversifyTracks, eligibleTasteTrack, h
 type RecommendationInputs = { history: Track[]; liked: Track[]; saved: Track[]; popular: Track[] };
 const youtubeID = /^[A-Za-z0-9_-]{11}$/;
 const noTracks: Track[] = [];
+const forYouLimit = 36;
 
 function dailyOrder(items: Track[]): Track[] {
   const date = new Date().toDateString();
@@ -94,8 +95,8 @@ export function useRecommendations({ history, liked, saved, popular }: Recommend
     const discoveryPool = uniqueRecommendations([...relatedTracks, ...popular], known)
       .filter((track) => !hasListeningEvidence(track));
     const discover = diversifyTracks(rankTaste(discoveryPool, liked, [], false, { saved, relevance: evidence, discovery: true }), 30);
-    const pickPool = [...rediscovered.slice(0, 8), ...known, ...discover.slice(0, 20), ...popular];
-    const quickPicks = diversifyTracks(rankTaste(pickPool, liked, recentTop, false, { saved, relevance: evidence }), 20, 2);
+    const pickPool = [...rediscovered.slice(0, 8), ...known, ...discover, ...popular];
+    const quickPicks = diversifyTracks(rankTaste(pickPool, liked, recentTop, false, { saved, relevance: evidence }), forYouLimit, 2);
     const mixSeeds = diversifyTracks(rankTaste([...known, ...popular], liked, [], false, { saved }), 48);
     return { quickPicks, discover, mixSeeds };
   }, [seeds, relations, liked, history, saved, popular, rediscovered, recentTop, revision]);
