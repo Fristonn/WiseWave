@@ -44,6 +44,7 @@ export function ArtistAbout({ track, onArtist }: { track: Track; onArtist: (trac
 
   useEffect(() => {
     let active = true;
+    let pendingImage: HTMLImageElement | undefined;
     const cached = prefetched.current.get(`${artistID}\n${name}`);
     setArtist(cached ?? null);
     setLoading(!cached);
@@ -52,12 +53,15 @@ export function ArtistAbout({ track, onArtist }: { track: Track; onArtist: (trac
     setOverflowing(false);
     setImageFailed(false);
     void loadArtist(artistID, name).then(async (result) => {
+      if (!active) return;
       const imageURL = result.banner_url || result.artwork_url;
       if (!cached && imageURL) {
         const image = new Image();
         image.referrerPolicy = "no-referrer";
+        pendingImage = image;
         image.src = imageURL;
         await image.decode().catch(() => {});
+        pendingImage = undefined;
       }
       if (active) {
         prefetched.current.set(`${artistID}\n${name}`, result);
@@ -69,7 +73,10 @@ export function ArtistAbout({ track, onArtist }: { track: Track; onArtist: (trac
     }).finally(() => {
       if (active) setLoading(false);
     });
-    return () => { active = false; };
+    return () => {
+      active = false;
+      pendingImage?.removeAttribute("src");
+    };
   }, [artistID, name, retry]);
 
   useLayoutEffect(() => {

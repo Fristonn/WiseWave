@@ -73,19 +73,27 @@ func Run(icon []byte) {
 	trayControl.minimizeToTray.Store(true)
 	discord := integrations.NewDiscord()
 	mygo.App.OnQuit(discord.Close)
+	cacheCtx, stopCacheMaintenance := context.WithCancel(context.Background())
+	defer stopCacheMaintenance()
+	go player.MaintainTransientCaches(cacheCtx, music)
 	mediaSession := integrations.NewMediaSession(playback)
 	spotifyAccount := spotifyaccount.NewSpotifyAccount()
-	spotifyaccount.WireSpotifySearch(spotifyAccount, music.Search)
+	spotifyaccount.WireSpotifySearch(spotifyAccount, player.SpotifyTrackSearcher(music))
 	spotifyLogin := spotify.NewSpotifyLogin(spotifyAccount)
 	youtubeAccount := player.NewYouTubeAccount(music)
 	youtubeLogin := youtube.NewYouTubeLogin(youtubeAccount)
-	mygo.Bind(music, playback, trayControl, caption, mini, island, discord, mediaSession, spotifyAccount, spotifyLogin, youtubeAccount, youtubeLogin, &system.Clipboard{}, system.NewErrorReports(recorder))
+	mygo.Bind(music, playback, trayControl, caption, mini, island, discord, mediaSession, spotifyAccount, spotifyLogin, youtubeAccount, youtubeLogin, &system.Clipboard{}, system.NewErrorReports(recorder), &system.LyricsExport{})
 	if err := mygo.Protocol.Handle("audio", player.Audio{Music: music}); err != nil {
 		log.Fatal(err)
 	}
 	mygo.App.WhenReady(func() {
 		engine = tokens.New()
-		efficiency.SetIdleCleanup(func() { engine.ReleaseIdle(efficiency.IdleForCleanup) })
+		efficiency.SetIdleCleanup(func() {
+			if efficiency.IdleForCleanup() {
+				player.ReleaseIdleResources(music)
+			}
+			engine.ReleaseIdle(efficiency.IdleForCleanup)
+		})
 		page := mygo.PageOptions{BackgroundThrottling: mygo.ThrottlingOff}
 		if !mygo.IsDev() {
 			page.DevTools = mygo.DevToolsDisabled
@@ -172,14 +180,12 @@ func Run(icon []byte) {
 		})
 		window.OnRestore(func() {
 			island.close()
-			go engine.Warm()
 			if trayControl.autoMini.Swap(false) {
 				mini.Close()
 			}
 		})
 		window.OnShow(func() {
 			island.close()
-			go engine.Warm()
 		})
 		window.OnClose(func(event *mygo.CloseEvent) {
 			if !trayControl.quitting.Load() && trayControl.tray != nil && trayControl.minimizeToTray.Load() {

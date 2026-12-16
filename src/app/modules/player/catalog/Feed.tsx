@@ -1,20 +1,19 @@
 import { CatalogCollection } from "./CatalogCollection";
-import { cachedMix, loadMix, loadRelatedTracks } from "../shared/relatedTracks";
+import { cachedMix, loadMix, loadRelatedTracks, primaryMixArtist, supportsRelatedTracks } from "../shared/relatedTracks";
 import { recommendationExcluded } from "../personalization/taste";
 import { ExplicitBadge } from "../shared/ExplicitBadge";
 import { Classic } from "../../../shared/ui/Classic";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, ChevronLeft, ChevronRight, Clock3, Compass, History, ListPlus, MoreVertical, Music2, Play, Radio, Search, Shuffle } from "lucide-react";
 import { Playback, type Track } from "../../../mygo";
 import { SearchResults } from "../search/SearchResults";
-import { Artwork, artworkURL, hasArtworkURL, preloadArtworkSource } from "../../../shared/ui/Artwork";
+import { Artwork, artworkRetryAt, hasArtworkURL, resetArtworkFailures } from "../../../shared/ui/Artwork";
 import { PlayingSpectrum } from "../../../shared/ui/PlayingSpectrum";
 import { HomeHeroCarousel } from "./HomeHeroCarousel";
 import type { Playlist } from "../library/useLibrary";
 import { Tooltip } from "../../../shared/ui/Tooltip";
 import { ArtistLinks } from "../shared/ArtistLinks";
 import { MarqueeText } from "../../../shared/ui/MarqueeText";
-import { extractArtworkTheme, useArtworkTheme } from "../shared/artworkColor";
 import { trackDurationLabel } from "../shared/trackDuration";
 import { useSongMenu } from "../shared/SongMenu";
 import { PlayerAlert } from "../shared/PlayerAlert";
@@ -31,7 +30,7 @@ const MORNING_GREETINGS = [
 ];
 
 const AFTERNOON_GREETINGS = [
-  "Hey, you’re back.",
+  "Hey, you're back.",
   "How's your day been?",
   "Missed your music?",
   "Taking a little break?",
@@ -98,24 +97,41 @@ function Rows({
   playing?: boolean;
 }) {
   const openSongMenu = useSongMenu();
-  const [failedIds, setFailedIds] = useState<Set<string>>(() => new Set());
+  const [, refreshArtwork] = useState(0);
   const [fade, setFade] = useState({ left: false, right: false });
-  const handleFail = useCallback((trackId: string) => setFailedIds((prev) => new Set(prev).add(trackId)), []);
+  let nextRetry = Infinity;
+  const validTracks = tracks.filter((track) => {
+    if (!track?.id) return false;
+    if (showWithoutArtwork || hasArtworkURL(track.album_art_url)) return true;
+    const expiry = artworkRetryAt(track.album_art_url);
+    if (expiry) nextRetry = Math.min(nextRetry, expiry);
+    return false;
+  });
 
   useEffect(() => {
     if (showWithoutArtwork) return;
     const onFailed = (event: Event) => {
-      const detail = (event as CustomEvent).detail;
-      const bad = tracks.find((t) => t.album_art_url === detail?.src || artworkURL(t.album_art_url) === detail?.url || artworkURL(t.album_art_url, 288) === detail?.url);
-      if (bad) {
-        handleFail(bad.id);
-      }
+      const src = (event as CustomEvent).detail?.src;
+      if (tracks.some((track) => track?.album_art_url === src)) refreshArtwork((n) => n + 1);
     };
     window.addEventListener("wisewave-artwork-failed", onFailed);
     return () => window.removeEventListener("wisewave-artwork-failed", onFailed);
-  }, [tracks, handleFail, showWithoutArtwork]);
+  }, [tracks, showWithoutArtwork]);
 
-  const validTracks = tracks.filter((track) => track?.id && (showWithoutArtwork || (hasArtworkURL(track.album_art_url) && !failedIds.has(track.id))));
+  useEffect(() => {
+    if (!Number.isFinite(nextRetry)) return;
+    const refresh = () => refreshArtwork((n) => n + 1);
+    const online = () => {
+      resetArtworkFailures();
+      refresh();
+    };
+    const timer = window.setTimeout(refresh, Math.max(1, nextRetry - Date.now() + 1));
+    window.addEventListener("online", online);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("online", online);
+    };
+  }, [nextRetry]);
 
   useEffect(() => {
     if (!edgeFade) {
@@ -155,7 +171,6 @@ function Rows({
               size={144}
               lazy
               placeholder={showWithoutArtwork ? missingCover : undefined}
-              onFail={showWithoutArtwork ? undefined : () => handleFail(track.id)}
             />
             <PlayingSpectrum active={current?.id === track.id} playing={playing} size={32} placement="corner" />
             <Tooltip className="card-queue" label={current ? "Add to queue" : "Play now"}>
@@ -349,11 +364,6 @@ function FeedSection({ title, description, count, children, empty, onNearEnd, no
   return <section className="feed"><div className="feed-heading"><div className="feed-heading-copy"><h2>{title}</h2><span>{description}</span></div>{(actions || !noNav) && <div className="feed-heading-actions">{actions}{!noNav && <div className="row-navigation"><button type="button" aria-label={`Scroll ${title} left`} disabled={!available.left} onClick={() => scroll(-1)}><ChevronLeft size={20} /></button><button type="button" aria-label={`Scroll ${title} right`} disabled={!available.right} onClick={() => scroll(1)}><ChevronRight size={20} /></button></div>}</div>}</div>{count ? children(rowRef) : empty}</section>;
 }
 
-async function preloadMixTracks(id: string) {
-  const tracks = await loadRelatedTracks(id);
-  for (const track of tracks.slice(0, 4)) preloadArtworkSource(track.album_art_url, 48);
-}
-
 function DailyMix({ track, liked, fallback, onBack, onPlay, onArtist, current, playing }: {
   track: Track; liked: Track[]; fallback: Track[];
   onBack: () => void; onPlay: (track: Track, tracks: Track[], options?: { collection?: boolean }) => void;
@@ -395,50 +405,47 @@ function FeedContent({ history, popular, forYou, recommendations, searchQuery, s
   const mixes = useMemo(() => {
     const seen = new Set<string>();
     return recommendations.mixSeeds.filter((track) => {
-      const artist = track.artist.trim().toLowerCase();
+      const artist = primaryMixArtist(track);
       if (artist && seen.has(artist)) return false;
       seen.add(artist);
       return true;
     }).slice(0, 16);
   }, [recommendations.mixSeeds]);
-  const mixArtworkUrls = mixes.map((track) => artworkURL(track.album_art_url, 256)).filter(Boolean).join("\n");
-  const mixPreloads = searchQuery || mix ? "" : mixes.filter((track) => /^[A-Za-z0-9_-]{11}$/.test(track.id)).slice(0, 3).map((track) => track.id).join(",");
+  const mixPreloads = searchQuery || mix ? "" : mixes.filter((track) => supportsRelatedTracks(track.id)).map((track) => track.id).join(",");
   const mixIntent = useRef(0);
 
   useEffect(() => {
     if (!mixPreloads) return;
+    const ids = mixPreloads.split(",");
     let active = true;
-    const timer = window.setTimeout(() => {
-      void (async () => {
-        for (const id of mixPreloads.split(",")) {
-          if (!active) break;
-          await preloadMixTracks(id).catch(() => {});
-        }
-      })();
-    }, 1000);
-    return () => { active = false; window.clearTimeout(timer); };
+    let started = false;
+    let inFlight = 0;
+    let next = 0;
+    const preload = () => {
+      if (!active || !started || document.documentElement.dataset.visualsHidden === "true") return;
+      while (inFlight < 2 && next < ids.length) {
+        inFlight++;
+        void loadRelatedTracks(ids[next++]).catch(() => {}).finally(() => {
+          inFlight--;
+          preload();
+        });
+      }
+    };
+    const timer = window.setTimeout(() => { started = true; preload(); }, 1000);
+    document.addEventListener("wisewave-visual-visibility-changed", preload);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      document.removeEventListener("wisewave-visual-visibility-changed", preload);
+    };
   }, [mixPreloads]);
 
   useEffect(() => () => window.clearTimeout(mixIntent.current), [searchQuery, mix]);
 
   const preloadOnIntent = (track: Track) => {
     window.clearTimeout(mixIntent.current);
-    mixIntent.current = window.setTimeout(() => { void preloadMixTracks(track.id).catch(() => {}); }, 150);
+    mixIntent.current = window.setTimeout(() => { void loadRelatedTracks(track.id).catch(() => {}); }, 150);
   };
-
-  useEffect(() => {
-    let active = true;
-    const urls = mixArtworkUrls.split("\n").filter(Boolean);
-    let index = 0;
-    const warm = async () => {
-      while (active && index < urls.length) {
-        const url = urls[index++];
-        await extractArtworkTheme(url);
-      }
-    };
-    const timer = window.setTimeout(() => { void warm(); void warm(); }, 500);
-    return () => { active = false; window.clearTimeout(timer); };
-  }, [mixArtworkUrls]);
 
   const discoverTracks = recommendations.discover;
   const discoverLoading = recommendations.loading;
@@ -475,7 +482,7 @@ function FeedContent({ history, popular, forYou, recommendations, searchQuery, s
         discoverLoading ? (
           <div className="feed-empty" role="status">
             <Classic />
-            <strong>finding music to discover…</strong>
+            <strong>finding music to discover.</strong>
           </div>
         ) : (
           <div className="feed-empty">
@@ -534,7 +541,7 @@ function FeedContent({ history, popular, forYou, recommendations, searchQuery, s
             <div className="daily-mix-grid" key={`daily-mix-page-${pageIndex}`}>
               {page.map((track, index) => (
                 <button className="mix-card" key={track.id} type="button" onClick={() => onMix(track)} onPointerEnter={() => preloadOnIntent(track)} onPointerLeave={() => window.clearTimeout(mixIntent.current)} onFocus={() => preloadOnIntent(track)} onBlur={() => window.clearTimeout(mixIntent.current)}>
-                  <Artwork src={track.album_art_url} size={280} lazy placeholder={missingCover} />
+                  <Artwork src={track.album_art_url} size={280} viewportOnly placeholder={missingCover} />
                   <span>Daily Mix {pageIndex * 8 + index + 1}</span>
                 </button>
               ))}

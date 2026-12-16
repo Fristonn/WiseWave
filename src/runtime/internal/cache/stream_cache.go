@@ -74,11 +74,7 @@ func (c *StreamCache) Put(videoID string, stream innertube.ResolvedAudioStream) 
 	}
 
 	if len(c.entries) >= maxCacheEntries {
-		for id, ent := range c.entries {
-			if now.After(ent.ExpiresAt) {
-				delete(c.entries, id)
-			}
-		}
+		c.pruneExpired(now)
 		if len(c.entries) >= maxCacheEntries {
 			for id := range c.entries {
 				delete(c.entries, id)
@@ -91,6 +87,20 @@ func (c *StreamCache) Put(videoID string, stream innertube.ResolvedAudioStream) 
 		Stream:    stream,
 		CachedAt:  now,
 		ExpiresAt: expiresAt,
+	}
+}
+
+func (c *StreamCache) PruneExpired(now time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pruneExpired(now)
+}
+
+func (c *StreamCache) pruneExpired(now time.Time) {
+	for id, entry := range c.entries {
+		if now.After(entry.ExpiresAt) {
+			delete(c.entries, id)
+		}
 	}
 }
 

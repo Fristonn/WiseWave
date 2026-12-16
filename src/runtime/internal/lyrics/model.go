@@ -1,6 +1,7 @@
 package lyrics
 
 import (
+	"context"
 	"fmt"
 	"regexp"
 	"strconv"
@@ -49,6 +50,7 @@ type LyricsDocument struct {
 	PlainLyrics    string  `json:"plain_lyrics"`
 	SyncedLyrics   string  `json:"synced_lyrics"`
 	Lines          []Line  `json:"lines,omitempty"`
+	rejectedTiming bool
 }
 
 type Record struct {
@@ -71,7 +73,7 @@ type Record struct {
 
 type Provider interface {
 	Name() string
-	Fetch(meta TrackMeta) (*LyricsDocument, error)
+	Fetch(ctx context.Context, meta TrackMeta) (*LyricsDocument, error)
 }
 
 var TitleSanitizeRegex = regexp.MustCompile(`(?i)\s*[\(\[](feat\.|ft\.|official|video|audio|remastered|lyrics)[\s\S]*?[\)\]]`)

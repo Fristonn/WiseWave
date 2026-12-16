@@ -18,11 +18,13 @@ import (
 )
 
 const (
-	audioRangeSize    = innertube.AudioRangeBytes
-	audioUserAgent    = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-	audioReadIdle     = 8 * time.Second
-	audioRangeRetries = 2
-	audioRetryDelay   = 250 * time.Millisecond
+	audioRangeSize     = innertube.AudioRangeBytes
+	audioUserAgent     = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+	audioReadIdle      = 8 * time.Second
+	audioRangeRetries  = 2
+	audioRetryDelay    = 250 * time.Millisecond
+	audioRetryProgress = 64 << 10
+	audioRetryWindow   = 2 * time.Minute
 )
 
 type audioHTTPStatus int
@@ -31,22 +33,25 @@ func (status audioHTTPStatus) Error() string {
 	return fmt.Sprintf("audio request returned HTTP %d", status)
 }
 
-func openResolvedAudio(ctx context.Context, client *http.Client, stream *innertube.ResolvedAudioStream) (*http.Response, error) {
+func openResolvedAudio(ctx context.Context, client *http.Client, stream *innertube.ResolvedAudioStream, generation uint64) (*http.Response, error) {
 	userAgent := stream.UserAgent
 	if userAgent == "" {
 		userAgent = audioUserAgent
 	}
-	return openAudioStream(ctx, client, stream.URL, userAgent)
+	return openAudioStreamAt(ctx, client, stream.URL, userAgent, generation)
 }
 
 func openAudioStream(ctx context.Context, client *http.Client, streamURL, userAgent string) (*http.Response, error) {
-	response, err := audioRangeRequest(ctx, client, streamURL, userAgent, 0, true)
+	return openAudioStreamAt(ctx, client, streamURL, userAgent, cacheGeneration.Load())
+}
+func openAudioStreamAt(ctx context.Context, client *http.Client, streamURL, userAgent string, generation uint64) (*http.Response, error) {
+	response, err := audioRangeRequest(ctx, client, streamURL, userAgent, 0, true, generation)
 	if err != nil || response.StatusCode != http.StatusPartialContent {
 		return response, err
 	}
 	if isUMPResponse(response) {
 		_ = response.Body.Close()
-		return audioRangeRequest(ctx, client, streamURL, userAgent, 0, false)
+		return audioRangeRequest(ctx, client, streamURL, userAgent, 0, false, generation)
 	}
 	start, end, total, ok := parseAudioContentRange(response.Header.Get("Content-Range"), streamURL)
 	if !ok || start != 0 || end >= total || end >= audioRangeSize {
@@ -56,15 +61,16 @@ func openAudioStream(ctx context.Context, client *http.Client, streamURL, userAg
 	rangeCtx, cancel := context.WithCancel(ctx)
 	response.Body = &audioRangeReader{
 		ctx: rangeCtx, cancel: cancel, client: client, streamURL: streamURL, userAgent: userAgent,
-		body: response.Body, total: total, end: end,
+		generation: generation, body: response.Body, total: total, end: end,
 	}
 	response.ContentLength = total
+	response.Header.Del("Content-Range")
 	response.StatusCode = http.StatusOK
 	response.Status = "200 OK"
 	return response, nil
 }
 
-func audioRangeRequest(ctx context.Context, client *http.Client, streamURL, userAgent string, start int64, ranged bool) (*http.Response, error) {
+func audioRangeRequest(ctx context.Context, client *http.Client, streamURL, userAgent string, start int64, ranged bool, generation uint64) (*http.Response, error) {
 	path := ""
 	if ranged {
 		path = audioRangeCachePath(streamURL, start)
@@ -91,7 +97,7 @@ func audioRangeRequest(ctx context.Context, client *http.Client, streamURL, user
 	if path != "" && response.StatusCode == http.StatusPartialContent && !isUMPResponse(response) {
 		actualStart, end, _, ok := parseAudioContentRange(response.Header.Get("Content-Range"), streamURL)
 		if ok && actualStart == start && end-start+1 <= audioRangeSize {
-			response.Body = &cachingAudioRange{ReadCloser: response.Body, path: path, expected: end - start + 1, saved: savedAudioRange{ContentRange: response.Header.Get("Content-Range"), ContentType: response.Header.Get("Content-Type")}}
+			response.Body = &cachingAudioRange{generation: generation, ReadCloser: response.Body, path: path, expected: end - start + 1, saved: savedAudioRange{ContentRange: response.Header.Get("Content-Range"), ContentType: response.Header.Get("Content-Type")}}
 		}
 	}
 	return response, nil
@@ -151,20 +157,24 @@ func isUMPResponse(response *http.Response) bool {
 }
 
 type audioRangeReader struct {
-	ctx       context.Context
-	cancel    context.CancelFunc
-	client    *http.Client
-	streamURL string
-	userAgent string
-	mu        sync.Mutex
-	body      io.ReadCloser
-	total     int64
-	offset    int64
-	bodyStart int64
-	end       int64
-	emptyRead int
-	retries   int
-	closed    atomic.Bool
+	generation      uint64
+	ctx             context.Context
+	cancel          context.CancelFunc
+	client          *http.Client
+	streamURL       string
+	userAgent       string
+	mu              sync.Mutex
+	body            io.ReadCloser
+	total           int64
+	offset          int64
+	lastRetryOffset int64
+	retryTimes      [6]time.Time
+	retryIndex      int
+	pendingRetry    error
+	end             int64
+	emptyRead       int
+	retries         int
+	closed          atomic.Bool
 }
 
 func (r *audioRangeReader) Read(buffer []byte) (int, error) {
@@ -180,6 +190,13 @@ func (r *audioRangeReader) Read(buffer []byte) (int, error) {
 		}
 		if r.offset >= r.total {
 			return 0, io.EOF
+		}
+		if r.pendingRetry != nil {
+			cause := r.pendingRetry
+			if err := r.retry(cause); err != nil {
+				return 0, err
+			}
+			r.pendingRetry = nil
 		}
 		body := r.currentBody()
 		if body == nil {
@@ -208,7 +225,7 @@ func (r *audioRangeReader) Read(buffer []byte) (int, error) {
 		r.offset += int64(n)
 		if n > 0 {
 			r.emptyRead = 0
-			r.retries = 0
+
 		}
 		if n == 0 && err == nil {
 			r.emptyRead++
@@ -220,16 +237,14 @@ func (r *audioRangeReader) Read(buffer []byte) (int, error) {
 			r.clearBody(body)
 			r.emptyRead = 0
 		}
-		if n > 0 {
-			return n, nil
-		}
-		if err != nil && r.offset == r.bodyStart {
+		if err != nil && r.offset <= r.end {
 			if errors.Is(err, io.EOF) {
 				err = io.ErrUnexpectedEOF
 			}
-			if err := r.retry(err); err != nil {
-				return 0, err
-			}
+			r.pendingRetry = err
+		}
+		if n > 0 {
+			return n, nil
 		}
 	}
 }
@@ -238,9 +253,16 @@ func (r *audioRangeReader) retry(cause error) error {
 	if err := r.ctx.Err(); err != nil {
 		return err
 	}
-	if r.retries >= audioRangeRetries {
+	if r.offset-r.lastRetryOffset >= audioRetryProgress {
+		r.retries = 0
+	}
+	now := time.Now()
+	if r.retries >= audioRangeRetries || now.Sub(r.retryTimes[r.retryIndex]) < audioRetryWindow {
 		return cause
 	}
+	r.retryTimes[r.retryIndex] = now
+	r.retryIndex = (r.retryIndex + 1) % len(r.retryTimes)
+	r.lastRetryOffset = r.offset
 	r.retries++
 	timer := time.NewTimer(audioRetryDelay * time.Duration(r.retries))
 	defer timer.Stop()
@@ -255,7 +277,7 @@ func (r *audioRangeReader) retry(cause error) error {
 func (r *audioRangeReader) openNext() (bool, error) {
 	start := r.offset
 	requestedEnd := min(start+audioRangeSize-1, r.total-1)
-	response, err := audioRangeRequest(r.ctx, r.client, r.streamURL, r.userAgent, start, true)
+	response, err := audioRangeRequest(r.ctx, r.client, r.streamURL, r.userAgent, start, true, r.generation)
 	if err != nil {
 		var requestError *url.Error
 		cause := err
@@ -289,7 +311,6 @@ func (r *audioRangeReader) openNext() (bool, error) {
 		return false, io.ErrClosedPipe
 	}
 	r.body = response.Body
-	r.bodyStart = start
 	r.end = end
 	return false, nil
 }

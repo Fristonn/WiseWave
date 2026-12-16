@@ -1,10 +1,12 @@
 import { useEffect, useState } from "react";
+import { useSnackbar } from "../../shared/ui/Snackbar";
 import { SettingsDropdown } from "./SettingsDropdown";
 import { EQ_BANDS, EQ_PRESETS, readEqualizer, saveEqualizer, type EqualizerSettings } from "../player/playback/equalizerSettings";
 
 const presetOptions = Object.keys(EQ_PRESETS).map((name) => ({ value: name, label: name }));
 
 export function Equalizer({ presetsOpen, onPresetsOpenChange }: { presetsOpen: boolean; onPresetsOpenChange: (open: boolean) => void }) {
+  const show = useSnackbar();
   const [settings, setSettings] = useState(readEqualizer);
   useEffect(() => {
     const sync = (event: Event) => setSettings((event as CustomEvent<EqualizerSettings>).detail);
@@ -13,8 +15,7 @@ export function Equalizer({ presetsOpen, onPresetsOpenChange }: { presetsOpen: b
   }, []);
   const update = (enabled: boolean, gains: number[]) => {
     const next = { enabled, gains };
-    setSettings(next);
-    saveEqualizer(next);
+    if (!saveEqualizer(next)) show({ key: "equalizer-save", text: "couldn't save equalizer settings" });
   };
   const preset = Object.entries(EQ_PRESETS).find(([, gains]) => gains.every((gain, index) => gain === settings.gains[index]))?.[0] ?? "";
   const points = settings.gains.map((gain, index) => `${index * 100 + 50},${100 - gain * 8}`).join(" ");

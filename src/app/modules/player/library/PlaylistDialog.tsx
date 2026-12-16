@@ -6,11 +6,12 @@ import { PlayerAlert } from "../shared/PlayerAlert";
 const NAME_LIMIT = 100;
 const DESCRIPTION_LIMIT = 300;
 
-export function PlaylistDialog({ onClose, onCreate, playlist }: { onClose: () => void; onCreate: (name: string, description: string, cover?: string) => void; playlist?: { name: string; description: string; cover?: string } }) {
+export function PlaylistDialog({ onClose, onCreate, playlist }: { onClose: () => void; onCreate: (name: string, description: string, cover?: string) => void | boolean; playlist?: { name: string; description: string; cover?: string } }) {
   const [name, setName] = useState((playlist?.name || "").slice(0, NAME_LIMIT));
   const [description, setDescription] = useState((playlist?.description || "").slice(0, DESCRIPTION_LIMIT));
   const [closing, setClosing] = useState(false);
   const [cover, setCover] = useState<string | undefined>(playlist?.cover);
+  const [saveError, setSaveError] = useState("");
   const [imageError, setImageError] = useState("");
   const [imageLoading, setImageLoading] = useState(false);
   const imageVersion = useRef(0);
@@ -82,7 +83,7 @@ export function PlaylistDialog({ onClose, onCreate, playlist }: { onClose: () =>
   }, []);
 
   return createPortal(<div className={`playlist-dialog-overlay ${closing ? "closing" : ""}`} onMouseDown={(event) => { if (event.target === event.currentTarget) dismiss(onClose); }}>
-    <form ref={formRef} className="playlist-dialog" role="dialog" aria-modal="true" aria-labelledby="playlist-dialog-title" onSubmit={(event) => { event.preventDefault(); if (canSubmit) dismiss(() => onCreate(name.trim(), description.trim(), cover)); }}>
+    <form ref={formRef} className="playlist-dialog" role="dialog" aria-modal="true" aria-labelledby="playlist-dialog-title" onSubmit={(event) => { event.preventDefault(); if (!canSubmit || closing) return; if (onCreate(name.trim(), description.trim(), cover) === false) setSaveError("couldn't save your playlist. try again"); else dismiss(onClose); }}>
       <header>
         <h2 id="playlist-dialog-title">{playlist ? "Edit details" : "Create playlist"}</h2>
         <button type="button" aria-label="Close" onClick={() => dismiss(onClose)}><X size={20} /></button>
@@ -113,7 +114,7 @@ export function PlaylistDialog({ onClose, onCreate, playlist }: { onClose: () =>
         </div>
       </div>
 
-      <PlayerAlert message={imageError} onDismiss={() => setImageError("")} />
+      <PlayerAlert message={imageError || saveError} onDismiss={() => { setImageError(""); setSaveError(""); }} />
 
       <footer>
         <button type="button" onClick={() => dismiss(onClose)}>Cancel</button>

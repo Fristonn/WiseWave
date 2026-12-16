@@ -153,19 +153,27 @@ func (h *StreamHandler) HandleStream(c *fiber.Ctx) error {
 
 func (h *StreamHandler) proxyRemoteStream(c *fiber.Ctx, trackID, remoteURL string) error {
 	open := func(streamURL string) (*http.Response, error) {
-		req, failure := http.NewRequestWithContext(c.Context(), http.MethodGet, streamURL, nil)
+		upstream, cancel := context.WithCancel(c.UserContext())
+		req, failure := http.NewRequestWithContext(upstream, http.MethodGet, streamURL, nil)
 		if failure != nil {
+			cancel()
 			return nil, failure
 		}
 		if rangeHeader := c.Get("Range"); rangeHeader != "" {
-			req.Header.Set("Range", rangeHeader)
+			req.Header.Set("Range", strings.Clone(rangeHeader))
 		}
 		req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-		return h.httpClient.Do(req)
+		response, failure := h.httpClient.Do(req)
+		if failure != nil {
+			cancel()
+			return nil, failure
+		}
+		response.Body = &proxyAudioBody{ReadCloser: response.Body, cancel: cancel, idle: 15 * time.Second}
+		return response, nil
 	}
 	resp, failure := open(remoteURL)
 	if failure != nil {
-		if c.Context().Err() != nil {
+		if c.UserContext().Err() != nil {
 			return nil
 		}
 		return c.Status(fiber.StatusBadGateway).SendString("Remote audio fetch failed")
@@ -216,7 +224,31 @@ func (h *StreamHandler) proxyRemoteStream(c *fiber.Ctx, trackID, remoteURL strin
 		c.Response().Header.Del("Content-Length")
 	}
 
-	return c.SendStream(body)
+	if failure := c.SendStream(body); failure != nil {
+		_ = body.Close()
+		return failure
+	}
+	return nil
+}
+
+type proxyAudioBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+	idle   time.Duration
+}
+
+func (b *proxyAudioBody) Read(p []byte) (int, error) {
+	timer := time.AfterFunc(b.idle, b.cancel)
+	n, failure := b.ReadCloser.Read(p)
+	if !timer.Stop() {
+		return n, context.DeadlineExceeded
+	}
+	return n, failure
+}
+
+func (b *proxyAudioBody) Close() error {
+	b.cancel()
+	return b.ReadCloser.Close()
 }
 
 type rangeReadCloser struct {

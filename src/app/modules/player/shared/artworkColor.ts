@@ -276,29 +276,29 @@ export function useImageTheme(imageUrl: string | null | undefined, fallback: Lyr
   const [result, setResult] = useState<{ url: string; theme: LyricsTheme }>({ url: "", theme: fallback });
 
   useEffect(() => {
-    if (!artworkUrl) {
-      return;
-    }
-
-    if (cachedTheme(artworkUrl)) {
-      return;
-    }
-
+    if (!artworkUrl) return;
     let cancelled = false;
-    extractArtworkTheme(artworkUrl).then((extracted) => {
-      if (!cancelled) {
-        setResult({ url: artworkUrl, theme: extracted === DEFAULT_LYRICS_THEME ? fallback : extracted });
+    let timer: number | undefined;
+    let remaining = 2;
+    const load = async () => {
+      const theme = await extractArtworkTheme(artworkUrl);
+      if (cancelled) return;
+      setResult({ url: artworkUrl, theme });
+      if (theme === DEFAULT_LYRICS_THEME && remaining-- > 0) {
+        const retryAt = themeCache.get(artworkUrl)?.expiresAt ?? Date.now() + FAILED_THEME_TTL;
+        timer = window.setTimeout(load, Math.max(1, retryAt - Date.now() + 1));
       }
-    });
-
+    };
+    void load();
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [artworkUrl, fallback]);
+  }, [artworkUrl]);
 
   const cached = cachedTheme(artworkUrl);
   if (cached) return cached === DEFAULT_LYRICS_THEME ? fallback : cached;
-  return result.url === artworkUrl ? result.theme : fallback;
+  return result.url === artworkUrl && result.theme !== DEFAULT_LYRICS_THEME ? result.theme : fallback;
 }
 
 export function useArtworkTheme(track: Track | null | undefined): LyricsTheme {

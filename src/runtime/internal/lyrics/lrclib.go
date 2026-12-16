@@ -1,6 +1,7 @@
 package lyrics
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -14,7 +15,7 @@ import (
 
 type LrclibProvider struct {
 	httpClient  *http.Client
-	requestLock sync.Mutex
+	requestGate chan struct{}
 	nextRequest time.Time
 }
 
@@ -31,14 +32,29 @@ func (body *lrclibResponseBody) Close() error {
 }
 
 func (l *LrclibProvider) request(req *http.Request) (*http.Response, error) {
-	l.requestLock.Lock()
+	ctx := req.Context()
+	select {
+	case l.requestGate <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	release := func() { <-l.requestGate }
 	if wait := time.Until(l.nextRequest); wait > 0 {
-		time.Sleep(wait)
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			release()
+			return nil, ctx.Err()
+		case <-timer.C:
+		}
 	}
 	resp, err := l.httpClient.Do(req)
 	if err != nil {
-		l.nextRequest = time.Now().Add(300 * time.Millisecond)
-		l.requestLock.Unlock()
+		if ctx.Err() == nil {
+			l.nextRequest = time.Now().Add(300 * time.Millisecond)
+		}
+		release()
 		return nil, err
 	}
 	l.nextRequest = time.Now().Add(300 * time.Millisecond)
@@ -54,13 +70,14 @@ func (l *LrclibProvider) request(req *http.Request) (*http.Response, error) {
 		if next := time.Now().Add(300 * time.Millisecond); next.After(l.nextRequest) {
 			l.nextRequest = next
 		}
-		l.requestLock.Unlock()
+		release()
 	}}
 	return resp, err
 }
 
 func NewLrclibProvider() *LrclibProvider {
 	return &LrclibProvider{
+		requestGate: make(chan struct{}, 1),
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
 		},
@@ -82,30 +99,30 @@ type lrclibResult struct {
 	SyncedLyrics string  `json:"syncedLyrics"`
 }
 
-func (l *LrclibProvider) Fetch(meta TrackMeta) (*LyricsDocument, error) {
+func (l *LrclibProvider) Fetch(ctx context.Context, meta TrackMeta) (*LyricsDocument, error) {
 	if meta.Title == "" || meta.Artist == "" {
 		return nil, fmt.Errorf("title and artist are required")
 	}
 
-	record, err := l.getExact(meta.Title, meta.Artist, meta.Album, meta.DurationSeconds)
+	record, err := l.getExact(ctx, meta.Title, meta.Artist, meta.Album, meta.DurationSeconds)
 	if err == nil && record != nil && (record.SyncedLyrics != "" || record.PlainLyrics != "" || record.Instrumental) {
 		return l.toDocument(record), nil
 	}
 
-	record, err = l.getExact(meta.Title, meta.Artist, "", meta.DurationSeconds)
+	record, err = l.getExact(ctx, meta.Title, meta.Artist, "", meta.DurationSeconds)
 	if err == nil && record != nil && (record.SyncedLyrics != "" || record.PlainLyrics != "" || record.Instrumental) {
 		return l.toDocument(record), nil
 	}
 
 	cleanedTitle := SanitizeTitle(meta.Title)
 	if cleanedTitle != meta.Title {
-		record, err = l.getExact(cleanedTitle, meta.Artist, "", meta.DurationSeconds)
+		record, err = l.getExact(ctx, cleanedTitle, meta.Artist, "", meta.DurationSeconds)
 		if err == nil && record != nil && (record.SyncedLyrics != "" || record.PlainLyrics != "" || record.Instrumental) {
 			return l.toDocument(record), nil
 		}
 	}
 
-	record, err = l.search(cleanedTitle, meta.Artist)
+	record, err = l.search(ctx, cleanedTitle, meta.Artist)
 	if err == nil && record != nil {
 		return l.toDocument(record), nil
 	}
@@ -166,7 +183,7 @@ func (l *LrclibProvider) toDocument(res *lrclibResult) *LyricsDocument {
 	}
 }
 
-func (l *LrclibProvider) getExact(title, artist, album string, durationSeconds int) (*lrclibResult, error) {
+func (l *LrclibProvider) getExact(ctx context.Context, title, artist, album string, durationSeconds int) (*lrclibResult, error) {
 	u, _ := url.Parse("https://lrclib.net/api/get")
 	q := u.Query()
 	q.Set("track_name", title)
@@ -179,7 +196,7 @@ func (l *LrclibProvider) getExact(title, artist, album string, durationSeconds i
 	}
 	u.RawQuery = q.Encode()
 
-	req, err := http.NewRequest("GET", u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -208,14 +225,14 @@ func (l *LrclibProvider) getExact(title, artist, album string, durationSeconds i
 	return &rec, nil
 }
 
-func (l *LrclibProvider) search(title, artist string) (*lrclibResult, error) {
+func (l *LrclibProvider) search(ctx context.Context, title, artist string) (*lrclibResult, error) {
 	u, _ := url.Parse("https://lrclib.net/api/search")
 	q := u.Query()
 	q.Set("track_name", title)
 	q.Set("artist_name", artist)
 	u.RawQuery = q.Encode()
 
-	req, err := http.NewRequest("GET", u.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
 	if err != nil {
 		return nil, err
 	}

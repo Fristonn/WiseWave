@@ -2,6 +2,7 @@
 
 import { call, event } from "mygo-runtime";
 
+// ---- Types ----
 
 export interface AlbumDetail {
   id: string;
@@ -290,6 +291,13 @@ export interface Record {
   lines?: Line[];
 }
 
+export interface RecorderHealth {
+  dropped: number;
+  coalesced: number;
+  write_failures: number;
+  last_write_failure?: string;
+}
+
 export interface Report {
   id?: string;
   schema_version: number;
@@ -524,6 +532,7 @@ export interface YouTubeSyncStatus {
   library: YouTubeLibrarySnapshot | null;
 }
 
+// ---- Services ----
 
 export const Music = {
   album(id: string): Promise<AlbumDetail | null> {
@@ -886,6 +895,9 @@ export const Clipboard = {
 } as const;
 
 export const ErrorReports = {
+  health(): Promise<RecorderHealth> {
+    return call("ErrorReports.Health");
+  },
   list(): Promise<Report[]> {
     return call("ErrorReports.List");
   },
@@ -900,7 +912,15 @@ export const ErrorReports = {
   },
 } as const;
 
+export const LyricsExport = {
+  save(name: string, content: string): Promise<boolean> {
+    return call("LyricsExport.Save", name, content);
+  },
+} as const;
 
+// ---- Events ----
+
+/** Events sent by the Go side. Subscribe with `events.name.on(listener)`. */
 export const events = {
   spotifyAccountChanged: event<boolean>("spotify-account-changed"),
   spotifyLibrarySyncChanged: event<SpotifySyncStatus>("spotify-library-sync-changed"),

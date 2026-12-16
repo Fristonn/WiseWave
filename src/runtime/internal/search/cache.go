@@ -1,6 +1,7 @@
 package search
 
 import (
+	"context"
 	"time"
 	"wisewave-runtime/internal/models"
 )
@@ -10,7 +11,9 @@ type entry struct {
 	expires time.Time
 }
 type flight struct {
-	done   chan struct{}
-	tracks []models.Track
-	err    error
+	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int
+	tracks  []models.Track
+	err     error
 }

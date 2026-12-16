@@ -51,7 +51,7 @@ export class PlaybackHistory {
     const uncommitted = listened - this.committed;
     const complete = this.duration > 0 && listened / this.duration >= 0.85;
     this.discard();
-    if (!track || listened <= 0) return;
+    if (!track || (listened <= 0 && reason !== "next")) return;
     if ((reason === "end" || reason === "next") && complete) recordListening(track, uncommitted, "complete");
     else if (reason === "next") recordListening(track, listened >= 30 ? uncommitted : 0, "skip");
     else if (listened >= 30) recordListening(track, uncommitted, "partial");

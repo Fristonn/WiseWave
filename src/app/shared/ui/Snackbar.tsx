@@ -4,8 +4,9 @@ import { LoaderCircle, X } from "lucide-react";
 import { feedbackText } from "../feedbackText";
 import { Artwork } from "./Artwork";
 
-type SnackbarSpec = { preservePunctuation?: boolean; key?: string; text: string; title?: string; textSuffix?: string; artwork?: string; duration?: number; loading?: boolean; progress?: number | null; progressLabel?: string; accent?: string; action?: { label: string; onClick: () => void }; onDismiss?: () => void };
+type SnackbarSpec = { preservePunctuation?: boolean; key?: string; text: string; title?: string; textSuffix?: string; artwork?: string; duration?: number; loading?: boolean; progress?: number | null; progressId?: object; progressLabel?: string; accent?: string; action?: { label: string; onClick: () => void }; onDismiss?: () => void };
 type SnackbarItem = SnackbarSpec & { id: number; slot: string };
+const maxVisible = 5;
 const SnackbarContext = createContext<((spec: SnackbarSpec) => void) | null>(null);
 
 function ProgressBorder({ value, accent }: { value: number | null; accent?: string }) {
@@ -51,7 +52,7 @@ function SnackbarToast({ item, remove }: { item: SnackbarItem; remove: (slot: st
     if (item.duration === -2) return;
     const timeout = window.setTimeout(dismiss, item.duration && item.duration > 0 ? item.duration : 6000);
     return () => window.clearTimeout(timeout);
-  }, [item.duration, item.text, dismiss]);
+  }, [item.duration, item.text, item.progress, item.progressLabel, dismiss]);
   useEffect(() => () => { if (timer.current !== null) window.clearTimeout(timer.current); }, []);
   const hasProgress = item.progress !== undefined;
   return <div className="snackbar-slot" onPointerDown={(event) => { if ((event.target as Element).closest("button")) return; startX.current = event.clientX; setDragging(true); event.currentTarget.setPointerCapture(event.pointerId); }} onPointerMove={(event) => { if (startX.current !== null) setOffset(event.clientX - startX.current); }} onPointerUp={(event) => { if (startX.current === null) return; const moved = event.clientX - startX.current; startX.current = null; setDragging(false); if (Math.abs(moved) > event.currentTarget.offsetWidth * 0.4) dismiss(); else setOffset(0); }} onPointerCancel={() => { startX.current = null; setDragging(false); setOffset(0); }} style={{ transform: `translateX(${offset}px)`, opacity: Math.max(0, 1 - Math.abs(offset) / 320), transition: dragging ? "none" : "transform 150ms, opacity 150ms" }}>
@@ -78,10 +79,16 @@ export function SnackbarProvider({ children }: { children: ReactNode }) {
     const slot = spec.key || "notification";
     const previous = current.current.get(slot);
     const text = [feedbackText(spec.text, spec.preservePunctuation), spec.textSuffix].filter(Boolean).join(" ");
-    const next = { ...spec, text, progressLabel: spec.progressLabel ? feedbackText(spec.progressLabel) : undefined, action: spec.action ? { ...spec.action, label: feedbackText(spec.action.label) } : undefined, slot, id: ++nextId.current };
+    const updating = Boolean(spec.key && spec.progressId && spec.progressId === previous?.progressId);
+    const progress = spec.progress === undefined ? undefined : typeof spec.progress === "number" && Number.isFinite(spec.progress) ? Math.max(0, Math.min(1, spec.progress)) : null;
+    const next = { ...spec, text, progress, progressLabel: spec.progressLabel ? feedbackText(spec.progressLabel) : undefined, action: spec.action ? { ...spec.action, label: feedbackText(spec.action.label) } : undefined, slot, id: updating && previous ? previous.id : ++nextId.current };
+    if (previous && !updating) current.current.delete(slot);
     current.current.set(slot, next);
+    const oldest = current.current.size > maxVisible ? current.current.values().next().value : undefined;
+    if (oldest) current.current.delete(oldest.slot);
     setItems(Array.from(current.current.values()));
-    if (!spec.key) previous?.onDismiss?.();
+    if (!updating) previous?.onDismiss?.();
+    oldest?.onDismiss?.();
   }, []);
   const remove = useCallback((slot: string, id: number) => {
     const target = current.current.get(slot);

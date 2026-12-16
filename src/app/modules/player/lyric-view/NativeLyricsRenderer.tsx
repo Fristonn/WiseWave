@@ -196,6 +196,7 @@ export default function NativeLyricsRenderer({
   useEffect(() => {
     let disposed = false;
     let frame = 0;
+    let lastTick = 0;
     let wasAdvancing: boolean | undefined;
     let element: LyricsElement | undefined;
     let focusIndex = "";
@@ -234,6 +235,7 @@ export default function NativeLyricsRenderer({
     const tick = () => {
       frame = 0;
       if (disposed || !element || document.documentElement.dataset.visualsHidden === "true") return;
+      lastTick = performance.now();
       if (clock.isReady()) {
         const time = clock.read();
         element.currentTime = time;
@@ -247,7 +249,10 @@ export default function NativeLyricsRenderer({
     };
 
     const wake = () => {
-      if (!disposed && !frame && document.documentElement.dataset.visualsHidden !== "true") frame = requestAnimationFrame(tick);
+      if (disposed || !element || document.documentElement.dataset.visualsHidden === "true") return;
+      if (frame && wasAdvancing && clock.isAdvancing() && performance.now() - lastTick < 100) return;
+      cancelAnimationFrame(frame);
+      tick();
     };
 
     const onMotionChange = (event: Event) => {

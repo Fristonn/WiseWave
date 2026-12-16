@@ -34,7 +34,7 @@ export function NowArtwork({
     const sync = () => {
       if (active && playing && visible && document.documentElement.dataset.visualsHidden !== "true") {
         void video.play().then(() => {
-          if (!active || !playing || !visible || document.documentElement.dataset.visualsHidden === "true") video.pause();
+          if (active && (!playing || !visible || document.documentElement.dataset.visualsHidden === "true")) video.pause();
         }).catch(() => {});
       } else video.pause();
     };
@@ -52,6 +52,17 @@ export function NowArtwork({
       video.pause();
     };
   }, [playing, hasCanvas, canvas.url, track.id]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    return () => {
+      if (video.isConnected) return;
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    };
+  }, [canvas.url, track.id]);
 
   return (
     <Tooltip label="Expand cover">

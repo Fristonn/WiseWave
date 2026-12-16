@@ -44,6 +44,8 @@ func (e *ErrorReports) OpenFolder() error {
 	return nil
 }
 
+func (e *ErrorReports) Health() reports.RecorderHealth { return e.recorder.Health() }
+
 func (e *ErrorReports) List() ([]reports.Report, error) {
 	return reports.List()
 }

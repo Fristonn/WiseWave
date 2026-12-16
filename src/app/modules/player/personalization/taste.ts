@@ -26,7 +26,11 @@ let data: TasteData = { version: 1, tracks: [], related: [] };
 let earlierTracks: PlayStats[] = [];
 let loading: Promise<void> | undefined;
 let ready = false;
-let storageAvailable = true;
+let retryRead = 0;
+let retryDelay = pendingFlushDelay;
+let resetting: Promise<boolean> | undefined;
+let exclusions = 0;
+const pendingPlays: Parameters<typeof recordListening>[] = [];
 let revision = 0;
 let clearGeneration = 0;
 let flushTimer = 0;
@@ -70,6 +74,7 @@ export function subscribeTaste(listener: () => void): () => void {
 }
 
 export function loadTaste(): Promise<void> {
+  if (retryRead) return Promise.resolve();
   return loading ??= Music.readTaste().then((raw) => {
     if (!raw) return;
     const parsed = JSON.parse(raw);
@@ -91,7 +96,7 @@ export function loadTaste(): Promise<void> {
       return tracks.length ? [{ seed: entry.seed, fetchedAt: positive(entry.fetchedAt, Date.now()), tracks }] : [];
     }) : [];
     learnedIndex = undefined;
-  }).catch(() => { storageAvailable = false; }).then(async () => {
+  }).then(async () => {
     const records = await Music.readEarlierListening(data.earlierThan ?? 0).catch(() => []);
     earlierTracks = (records ?? []).flatMap((item): PlayStats[] => {
       const track = cleanTrack(item.track);
@@ -100,12 +105,54 @@ export function loadTaste(): Promise<void> {
     });
     earlierIndex = undefined;
     ready = true;
+    retryDelay = pendingFlushDelay;
+    replayPendingPlays();
     publish();
+  }).catch(() => {
+    if (ready) return;
+    loading = undefined;
+    retryRead = window.setTimeout(() => {
+      retryRead = 0;
+      void loadTaste();
+    }, nextRetryDelay());
   });
 }
 
-function save(snapshot: string): Promise<void> {
-  const write = writes.then(() => Music.writeTaste(snapshot));
+function replayPendingPlays(): void {
+  for (const play of pendingPlays.splice(0)) recordListening(...play);
+}
+
+function nextRetryDelay(): number {
+  const delay = retryDelay;
+  retryDelay = Math.min(delay * 2, 60_000);
+  return delay;
+}
+
+const profileLimit = 1 << 20;
+const encoder = new TextEncoder();
+
+function snapshot(profile: TasteData): string {
+  const serialized = JSON.stringify(profile);
+  if (encoder.encode(serialized).length <= profileLimit) return serialized;
+  const history = { ...profile, related: [] };
+  const withoutRelations = JSON.stringify(history);
+  if (encoder.encode(withoutRelations).length <= profileLimit) return withoutRelations;
+  const tracks = profile.tracks.map(({ track, ...stats }) => ({
+    ...stats, track: { ...track, album_art_url: "", album: "", artist_id: "", album_id: "" },
+  }));
+  const compact = JSON.stringify({ ...history, tracks });
+  if (encoder.encode(compact).length <= profileLimit) return compact;
+  const reduced = tracks.map(({ track, ...stats }) => ({
+    ...stats, track: { ...track, title: track.title.slice(0, 64), artist: track.artist.slice(0, 64) },
+  }));
+  const abbreviated = JSON.stringify({ ...history, tracks: reduced });
+  if (encoder.encode(abbreviated).length <= profileLimit) return abbreviated;
+  return JSON.stringify({ ...history, tracks: reduced.map((row) => ({ ...row, days: [] })) });
+}
+
+function save(profile: TasteData): Promise<void> {
+  const serialized = snapshot(profile);
+  const write = writes.then(() => Music.writeTaste(serialized));
   writes = write.catch(() => {});
   return write;
 }
@@ -113,9 +160,14 @@ function save(snapshot: string): Promise<void> {
 export function flushTaste(): void {
   window.clearTimeout(flushTimer);
   flushTimer = 0;
-  if (!dirty || !storageAvailable || !ready) return;
+  if (!dirty || !ready || resetting || exclusions) return;
   dirty = false;
-  void save(JSON.stringify(data)).catch(() => { dirty = true; });
+  void save(data).then(() => {
+    retryDelay = pendingFlushDelay;
+  }, () => {
+    dirty = true;
+    if (!flushTimer && !resetting) flushTimer = window.setTimeout(flushTaste, nextRetryDelay());
+  });
 }
 
 function changed(notify: boolean): void {
@@ -126,34 +178,34 @@ function changed(notify: boolean): void {
 
 export async function clearTaste(): Promise<boolean> {
   await loadTaste();
-  clearGeneration++;
+  if (!ready || exclusions) return false;
+  return resetting ??= resetProfile().finally(() => {
+    resetting = undefined;
+    replayPendingPlays();
+    if (dirty && !flushTimer) flushTimer = window.setTimeout(flushTaste, pendingFlushDelay);
+  });
+}
+
+async function resetProfile(): Promise<boolean> {
   const excluded = data.tracks.filter((entry) => entry.excluded).map(({ track }): PlayStats => ({
     track, seconds: 0, completed: 0, skips: 0, lastPlayed: 0, days: [], excluded: true,
   }));
   const reset: TasteData = { version: 1, tracks: excluded, related: [], earlierThan: Date.now() };
-  const previous = data;
-  const previousEarlier = earlierTracks;
   window.clearTimeout(flushTimer);
   flushTimer = 0;
+  try {
+    await save(reset);
+  } catch {
+    return false;
+  }
+  clearGeneration++;
   dirty = false;
   data = reset;
   earlierTracks = [];
   learnedIndex = undefined;
   earlierIndex = undefined;
-  try {
-    await save(JSON.stringify(reset));
-    storageAvailable = true;
-    publish();
-    return true;
-  } catch {
-    if (data === reset && !dirty) {
-      data = previous;
-      earlierTracks = previousEarlier;
-      learnedIndex = undefined;
-      earlierIndex = undefined;
-    }
-    return false;
-  }
+  publish();
+  return true;
 }
 
 function artist(track: Track): string {
@@ -248,24 +300,34 @@ export function recommendationExcluded(track: Track): boolean {
 export async function setRecommendationExcluded(item: Track, excluded: boolean): Promise<void> {
   await loadTaste();
   const track = cleanTrack(item);
-  if (!track || !storageAvailable) throw new Error("could not update recommendation exclusion");
+  if (resetting) await resetting;
+  if (!track || !ready) throw new Error("could not update recommendation exclusion");
   const stats = touchTrack(track);
   const previous = stats.excluded;
   stats.excluded = excluded;
   changed(true);
-  try { await save(JSON.stringify(data)); }
+  exclusions++;
+  try { await save(data); }
   catch (error) {
     if (stats.excluded === excluded) stats.excluded = previous;
     changed(true);
     throw error;
+  } finally {
+    exclusions--;
+    if (dirty && !flushTimer) flushTimer = window.setTimeout(flushTaste, pendingFlushDelay);
   }
 }
 
 export function recordListening(item: Track, seconds: number, outcome: "complete" | "skip" | "partial", checkpoint = false, at = Date.now()): void {
   if (seconds <= 0 && outcome === "partial") return;
-  if (!ready) { void loadTaste().then(() => recordListening(item, seconds, outcome, checkpoint, at)); return; }
   const track = cleanTrack(item);
   if (!track) return;
+  if (!ready || resetting) {
+    if (pendingPlays.length >= statsLimit) pendingPlays.shift();
+    pendingPlays.push([track, seconds, outcome, checkpoint, at]);
+    if (!ready) void loadTaste();
+    return;
+  }
   const stats = touchTrack(track);
   const date = Math.floor(at / dayMs);
   if (seconds > 0) {
@@ -286,7 +348,7 @@ export function cachedRelations(id: string): Related | undefined {
 }
 
 export function cacheRelations(id: string, items: Track[]): void {
-  if (!ready || !videoId.test(id)) return;
+  if (!ready || resetting || !videoId.test(id)) return;
   const tracks = items.slice(0, 18).map(cleanTrack).filter((track): track is Track => Boolean(track));
   if (!tracks.length) return;
   data.related = [{ seed: id, fetchedAt: Date.now(), tracks }, ...data.related.filter((row) => row.seed !== id)].slice(0, relatedLimit);

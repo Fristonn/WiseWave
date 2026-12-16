@@ -3,6 +3,7 @@ package lyrics
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -52,7 +53,7 @@ type kugouDownloadResponse struct {
 	Content string `json:"content"`
 }
 
-func (k *KugouProvider) Fetch(meta TrackMeta) (*LyricsDocument, error) {
+func (k *KugouProvider) Fetch(ctx context.Context, meta TrackMeta) (*LyricsDocument, error) {
 	if meta.Title == "" {
 		return nil, fmt.Errorf("title is required")
 	}
@@ -78,7 +79,7 @@ func (k *KugouProvider) Fetch(meta TrackMeta) (*LyricsDocument, error) {
 	q.Set("hash", "")
 	searchURL.RawQuery = q.Encode()
 
-	req, err := http.NewRequest("GET", searchURL.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", searchURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -121,7 +122,7 @@ func (k *KugouProvider) Fetch(meta TrackMeta) (*LyricsDocument, error) {
 			continue
 		}
 
-		doc, err := k.downloadCandidate(cand)
+		doc, err := k.downloadCandidate(ctx, cand)
 		if err == nil && doc != nil && len(doc.Lines) > 0 {
 			return doc, nil
 		}
@@ -130,7 +131,7 @@ func (k *KugouProvider) Fetch(meta TrackMeta) (*LyricsDocument, error) {
 	return nil, fmt.Errorf("kugou lyrics parsing failed")
 }
 
-func (k *KugouProvider) downloadCandidate(cand kugouCandidate) (*LyricsDocument, error) {
+func (k *KugouProvider) downloadCandidate(ctx context.Context, cand kugouCandidate) (*LyricsDocument, error) {
 	dlURL, err := url.Parse("https://lyrics.kugou.com/download")
 	if err != nil {
 		return nil, err
@@ -145,7 +146,7 @@ func (k *KugouProvider) downloadCandidate(cand kugouCandidate) (*LyricsDocument,
 	q.Set("charset", "utf8")
 	dlURL.RawQuery = q.Encode()
 
-	req, err := http.NewRequest("GET", dlURL.String(), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", dlURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}

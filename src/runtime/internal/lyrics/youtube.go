@@ -65,13 +65,13 @@ func lyricsNumber(value interface{}) int64 {
 	return 0
 }
 
-func (p *YouTubeProvider) request(method string, payload map[string]interface{}) (map[string]interface{}, error) {
+func (p *YouTubeProvider) request(ctx context.Context, method string, payload map[string]interface{}) (map[string]interface{}, error) {
 	payload["context"] = map[string]interface{}{"client": map[string]interface{}{"clientName": "WEB", "clientVersion": "2.20260213.00.00", "hl": "en", "gl": "US"}}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
 	}
-	request, err := http.NewRequest(http.MethodPost, "https://music.youtube.com/youtubei/v1/"+method+"?key="+innertube.PlayerClients[3].APIKey, bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://music.youtube.com/youtubei/v1/"+method+"?key="+innertube.PlayerClients[3].APIKey, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -94,14 +94,14 @@ func (p *YouTubeProvider) request(method string, payload map[string]interface{})
 	return root, nil
 }
 
-func (p *YouTubeProvider) Fetch(meta TrackMeta) (*LyricsDocument, error) {
+func (p *YouTubeProvider) Fetch(ctx context.Context, meta TrackMeta) (*LyricsDocument, error) {
 	if !lyricsVideoID.MatchString(meta.VideoID) {
 		return nil, fmt.Errorf("video identifier unavailable")
 	}
 	if p.subtitles {
-		return p.transcript(meta)
+		return p.transcript(ctx, meta)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	result, err := p.music.GetLyrics(ctx, meta.VideoID)
 	if err != nil {
@@ -136,9 +136,9 @@ func (p *YouTubeProvider) Fetch(meta TrackMeta) (*LyricsDocument, error) {
 	return doc, nil
 }
 
-func (p *YouTubeProvider) transcript(meta TrackMeta) (*LyricsDocument, error) {
+func (p *YouTubeProvider) transcript(ctx context.Context, meta TrackMeta) (*LyricsDocument, error) {
 	params := base64.StdEncoding.EncodeToString(append([]byte{10, 11}, []byte(meta.VideoID)...))
-	root, err := p.request("get_transcript", map[string]interface{}{"params": params})
+	root, err := p.request(ctx, "get_transcript", map[string]interface{}{"params": params})
 	if err != nil {
 		return nil, err
 	}

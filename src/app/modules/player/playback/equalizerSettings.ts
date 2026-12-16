@@ -28,7 +28,8 @@ export function readEqualizer(): EqualizerSettings {
   return { enabled: false, gains: [...EQ_PRESETS.Flat] };
 }
 
-export function saveEqualizer(value: EqualizerSettings) {
-  try { localStorage.setItem(KEY, JSON.stringify(value)); } catch {}
+export function saveEqualizer(value: EqualizerSettings): boolean {
+  try { localStorage.setItem(KEY, JSON.stringify(value)); } catch { return false; }
   window.dispatchEvent(new CustomEvent("wisewave-equalizer-changed", { detail: value }));
+  return true;
 }

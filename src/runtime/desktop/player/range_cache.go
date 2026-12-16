@@ -10,12 +10,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
-	"sync"
+
 	"time"
 )
-
-var rangeCacheMu sync.Mutex
 
 type savedAudioRange struct {
 	ContentRange string `json:"range"`
@@ -49,8 +46,8 @@ func readAudioRange(path string) *http.Response {
 	if path == "" {
 		return nil
 	}
-	rangeCacheMu.Lock()
-	defer rangeCacheMu.Unlock()
+	audioCacheMu.Lock()
+	defer audioCacheMu.Unlock()
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 2*audioRangeSize {
 		return nil
@@ -60,8 +57,7 @@ func readAudioRange(path string) *http.Response {
 	if err != nil || json.Unmarshal(data, &saved) != nil || len(saved.Data) == 0 {
 		return nil
 	}
-	_, end, total, ok := parseAudioContentRange(saved.ContentRange, "")
-	start, _, _, _ := parseAudioContentRange(saved.ContentRange, "")
+	start, end, total, ok := parseAudioContentRange(saved.ContentRange, "")
 	if !ok || int64(len(saved.Data)) != end-start+1 || total <= end {
 		return nil
 	}
@@ -75,69 +71,47 @@ func readAudioRange(path string) *http.Response {
 
 type cachingAudioRange struct {
 	io.ReadCloser
-	path     string
-	saved    savedAudioRange
-	expected int64
-	disabled bool
+	path       string
+	saved      savedAudioRange
+	expected   int64
+	disabled   bool
+	generation uint64
 }
 
 func (r *cachingAudioRange) Read(buffer []byte) (int, error) {
 	n, err := r.ReadCloser.Read(buffer)
-	if !r.disabled {
-		r.saved.Data = append(r.saved.Data, buffer[:n]...)
-		if int64(len(r.saved.Data)) > r.expected {
-			r.disabled = true
-			r.saved.Data = nil
-		}
-		if !r.disabled && int64(len(r.saved.Data)) == r.expected {
-			r.disabled = true
-			saveAudioRange(r.path, r.saved)
-			r.saved.Data = nil
-		}
+	if r.disabled || n == 0 {
+		return n, err
+	}
+	if int64(n) > r.expected-int64(len(r.saved.Data)) {
+		r.disabled = true
+		r.saved.Data = nil
+		return n, err
+	}
+	if r.saved.Data == nil {
+		r.saved.Data = make([]byte, 0, r.expected)
+	}
+	r.saved.Data = append(r.saved.Data, buffer[:n]...)
+	if int64(len(r.saved.Data)) == r.expected {
+		r.disabled = true
+		saveAudioRange(r.path, r.saved, r.generation)
+		r.saved.Data = nil
 	}
 	return n, err
 }
 
-func saveAudioRange(path string, saved savedAudioRange) {
-	rangeCacheMu.Lock()
-	defer rangeCacheMu.Unlock()
-	dir := filepath.Dir(path)
-	if os.MkdirAll(dir, 0700) != nil {
-		return
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	var files []os.FileInfo
-	var total int64
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		info, err := entry.Info()
-		if err == nil && info.Mode().IsRegular() {
-			total += info.Size()
-			files = append(files, info)
-		}
-	}
+func saveAudioRange(path string, saved savedAudioRange, generation uint64) {
 	data, err := json.Marshal(saved)
 	if err != nil {
 		return
 	}
-	sort.Slice(files, func(i, j int) bool { return files[i].ModTime().Before(files[j].ModTime()) })
-	for _, file := range files {
-		if total+int64(len(data)) <= audioCacheLimit {
-			break
-		}
-		if filepath.Ext(file.Name()) != ".wwchunk" {
-			continue
-		}
-		if os.Remove(filepath.Join(dir, file.Name())) == nil {
-			total -= file.Size()
-		}
+	audioCacheMu.Lock()
+	defer audioCacheMu.Unlock()
+	dir := filepath.Dir(path)
+	if os.MkdirAll(dir, 0700) != nil {
+		return
 	}
-	if total+int64(len(data)) > audioCacheLimit {
+	if generation != cacheGeneration.Load() || reserveCacheSpace(dir, filepath.Base(path), int64(len(data)), audioCacheLimit, true) != nil {
 		return
 	}
 	file, err := os.CreateTemp(dir, ".range-*.tmp")

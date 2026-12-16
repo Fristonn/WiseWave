@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"wisewave-runtime/internal/cache"
 	"wisewave-runtime/internal/external/gaana"
@@ -67,11 +70,17 @@ type Service struct {
 	lyricsService  *lyrics.Service
 	streamCache    *cache.StreamCache
 	httpClient     *http.Client
-	trackLocks     sync.Map
+	trackLockMu    sync.Mutex
+	trackLocks     map[string]*trackLock
 	streamResolver func(string, string, string) (string, error)
 	streamOpener   func(string) (*http.Response, error)
 	perSongFolders bool
 	onProgress     func(string, int64, int64)
+}
+
+type trackLock struct {
+	mu    sync.Mutex
+	users int
 }
 
 type progressWriter struct {
@@ -123,11 +132,26 @@ func NewService(
 }
 
 func (s *Service) lockTrack(trackID string) func() {
-	val, _ := s.trackLocks.LoadOrStore(trackID, &sync.Mutex{})
-	mu := val.(*sync.Mutex)
-	mu.Lock()
+	s.trackLockMu.Lock()
+	if s.trackLocks == nil {
+		s.trackLocks = make(map[string]*trackLock)
+	}
+	lock := s.trackLocks[trackID]
+	if lock == nil {
+		lock = &trackLock{}
+		s.trackLocks[trackID] = lock
+	}
+	lock.users++
+	s.trackLockMu.Unlock()
+	lock.mu.Lock()
 	return func() {
-		mu.Unlock()
+		lock.mu.Unlock()
+		s.trackLockMu.Lock()
+		lock.users--
+		if lock.users == 0 {
+			delete(s.trackLocks, trackID)
+		}
+		s.trackLockMu.Unlock()
 	}
 }
 
@@ -196,65 +220,45 @@ func (s *Service) openDownload(trackID, title, artist, streamURL string) (*http.
 	return resp, nil
 }
 
+var invalidFilenameChars = regexp.MustCompile(`[[:cntrl:]\\/:*?"<>|]`)
+var reservedFilename = regexp.MustCompile(`(?i)^(CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[1-9\x{00B9}\x{00B2}\x{00B3}])$`)
+
 func sanitizeFileName(name string) string {
-	invalidChars := regexp.MustCompile(`[\\/:*?"<>|]`)
-	clean := invalidChars.ReplaceAllString(name, "_")
-	clean = strings.TrimSpace(clean)
-	if clean == "" {
+	clean := strings.TrimRight(strings.TrimSpace(invalidFilenameChars.ReplaceAllString(name, "_")), ". ")
+	if clean == "" || clean == "." || clean == ".." {
 		return "Track"
+	}
+	device, _, _ := strings.Cut(clean, ".")
+	if reservedFilename.MatchString(strings.TrimRight(device, " ")) {
+		return "_" + clean
 	}
 	return clean
 }
 
-func detectAudioExtension(contentType string, leading []byte) string {
-	ct := strings.ToLower(contentType)
-	if strings.Contains(ct, "audio/mpeg") || strings.Contains(ct, "audio/mp3") {
-		return ".mp3"
-	}
-	if strings.Contains(ct, "audio/flac") {
-		return ".flac"
-	}
-	if strings.Contains(ct, "audio/wav") || strings.Contains(ct, "audio/x-wav") {
-		return ".wav"
-	}
-	if strings.Contains(ct, "audio/ogg") || strings.Contains(ct, "application/ogg") {
-		return ".ogg"
-	}
-	if strings.Contains(ct, "audio/webm") || strings.Contains(ct, "video/webm") {
-		return ".webm"
-	}
-	if strings.Contains(ct, "audio/mp4") || strings.Contains(ct, "audio/m4a") || strings.Contains(ct, "audio/aac") {
-		return ".m4a"
-	}
-
-	if len(leading) >= 4 {
-		if string(leading[:3]) == "ID3" || (leading[0] == 0xFF && (leading[1]&0xE0) == 0xE0) {
-			return ".mp3"
+func boundedFilename(name string, budget int) string {
+	units := 0
+	for index, r := range name {
+		units++
+		if r > 0xFFFF {
+			units++
 		}
-		if string(leading[:4]) == "fLaC" {
-			return ".flac"
-		}
-		if string(leading[:4]) == "OggS" {
-			return ".ogg"
-		}
-		if len(leading) >= 8 && string(leading[4:8]) == "ftyp" {
-			return ".m4a"
-		}
-		if leading[0] == 0x1A && leading[1] == 0x45 && leading[2] == 0xDF && leading[3] == 0xA3 {
-			return ".webm"
+		if units > budget || index+utf8.RuneLen(r) > budget {
+			return strings.TrimRight(name[:index], ". ")
 		}
 	}
-
-	return ".m4a"
+	return name
 }
 
 func (s *Service) DownloadTrack(trackID, title, artist, album string, durationSec int) (*DownloadResult, error) {
-	if strings.TrimSpace(trackID) == "" {
-		return nil, fmt.Errorf("track_id is required")
-	}
-
+	trackID = strings.TrimSpace(trackID)
 	unlock := s.lockTrack(trackID)
 	defer unlock()
+	return s.downloadTrack(trackID, title, artist, album, durationSec)
+}
+func (s *Service) downloadTrack(trackID, title, artist, album string, durationSec int) (*DownloadResult, error) {
+	if trackID == "" {
+		return nil, fmt.Errorf("track_id is required")
+	}
 
 	if strings.TrimSpace(title) == "" {
 		title = "Unknown Title"
@@ -281,13 +285,17 @@ func (s *Service) DownloadTrack(trackID, title, artist, album string, durationSe
 	if cleanID == "" {
 		cleanID = sanitizeFileName(trackID)
 	}
-	baseName := fmt.Sprintf("%s - %s [%s]", cleanArtist, cleanTitle, cleanID)
+	baseName := ""
 	targetDir := s.offlineDir
-	if s.perSongFolders {
-		baseName = strings.TrimRight(fmt.Sprintf("%s - %s", cleanTitle, cleanArtist), ". ")
-		if len([]rune(baseName)) > 120 {
-			baseName = strings.TrimRight(string([]rune(baseName)[:120]), ". ")
+	if !s.perSongFolders {
+		suffix := " [" + cleanID + "]"
+		if len(suffix) > 180 {
+			return nil, fmt.Errorf("track identifier is too long")
 		}
+		baseName = boundedFilename(cleanArtist+" - "+cleanTitle, 235-len(suffix)) + suffix
+	}
+	if s.perSongFolders {
+		baseName = boundedFilename(cleanTitle+" - "+cleanArtist, 110)
 		for number := 1; ; number++ {
 			folder := baseName
 			if number > 1 {
@@ -308,67 +316,65 @@ func (s *Service) DownloadTrack(trackID, title, artist, album string, durationSe
 		return nil, err
 	}
 	defer resp.Body.Close()
-
-	peekBuf := make([]byte, 512)
-	source := innertube.WrapIfSABR(resp)
-	n, _ := io.ReadFull(source, peekBuf)
-	leadingBytes := peekBuf[:n]
-	ext := detectAudioExtension(resp.Header.Get("Content-Type"), leadingBytes)
-
-	audioFileName := baseName + ext
-	audioFilePath := filepath.Join(targetDir, audioFileName)
-	tempAudioFilePath := filepath.Join(targetDir, fmt.Sprintf(".tmp_%s_%d%s", cleanID, time.Now().UnixNano(), ext))
-
-	outFile, err := os.Create(tempAudioFilePath)
+	total, err := completeAudioLength(resp)
 	if err != nil {
-		return nil, fmt.Errorf("cannot create temporary audio file: %w", err)
+		return nil, err
 	}
-
-	var copiedBytes int64
-	total := resp.ContentLength
-	if source != resp.Body || resp.StatusCode == http.StatusPartialContent {
+	source := innertube.WrapIfSABR(resp)
+	if total > maxOfflineAudioBytes {
+		return nil, fmt.Errorf("audio exceeds the offline playback limit")
+	}
+	if source != resp.Body {
+		if resp.StatusCode == http.StatusPartialContent {
+			return nil, fmt.Errorf("cannot verify completeness of partial audio response")
+		}
 		total = 0
 	}
-	var output io.Writer = outFile
-	var progress *progressWriter
-	if s.onProgress != nil {
-		progress = &progressWriter{writer: outFile, total: total, report: func(done, total int64) { s.onProgress(trackID, done, total) }}
-		output = progress
-		progress.report(0, total)
-	}
-	if n > 0 {
-		written, err := output.Write(leadingBytes)
-		if err != nil {
-			outFile.Close()
-			_ = os.Remove(tempAudioFilePath)
-			return nil, fmt.Errorf("failed to write initial audio buffer: %w", err)
-		}
-		copiedBytes += int64(written)
-	}
 
-	restCopied, err := io.Copy(output, source)
-	outFile.Close()
-	if err != nil {
-		_ = os.Remove(tempAudioFilePath)
+	peekBuf := make([]byte, 512)
+	n, err := io.ReadFull(source, peekBuf)
+	if err != nil && err != io.ErrUnexpectedEOF && err != io.EOF {
 		return nil, fmt.Errorf("audio download interrupted: %w", err)
 	}
-	copiedBytes += restCopied
-	if progress != nil && err == nil {
-		progress.report(progress.written, progress.total)
+	leadingBytes := peekBuf[:n]
+	ext := detectAudioExtension(leadingBytes)
+	if ext == "" {
+		return nil, fmt.Errorf("audio format unsupported for offline playback")
 	}
-	if resp.ContentLength > 0 && copiedBytes != resp.ContentLength && source == resp.Body {
-		_ = os.Remove(tempAudioFilePath)
-		return nil, fmt.Errorf("audio download is incomplete")
+	audioFilePath := filepath.Join(targetDir, baseName+ext)
+	var copiedBytes int64
+	err = writeDownloadFile(audioFilePath, func(out *os.File) error {
+		var output io.Writer = out
+		var progress *progressWriter
+		if s.onProgress != nil {
+			progress = &progressWriter{writer: out, total: total, report: func(done, total int64) { s.onProgress(trackID, done, total) }}
+			output = progress
+			progress.report(0, total)
+		}
+		if _, err := output.Write(leadingBytes); err != nil {
+			return err
+		}
+		copied, err := io.Copy(output, io.LimitReader(source, maxOfflineAudioBytes+1-int64(n)))
+		if err != nil {
+			return fmt.Errorf("audio download interrupted: %w", err)
+		}
+		copiedBytes = int64(n) + copied
+		if copiedBytes > maxOfflineAudioBytes {
+			return fmt.Errorf("audio exceeds the offline playback limit")
+		}
+		if total > 0 && copiedBytes != total {
+			return fmt.Errorf("audio download is incomplete")
+		}
+		if err := validateOfflineAudio(out, ext); err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
-
-	if copiedBytes < 1024 {
-		_ = os.Remove(tempAudioFilePath)
-		return nil, fmt.Errorf("downloaded audio file too small or incomplete (%d bytes)", copiedBytes)
-	}
-
-	if err := os.Rename(tempAudioFilePath, audioFilePath); err != nil {
-		_ = os.Remove(tempAudioFilePath)
-		return nil, fmt.Errorf("failed to finalize audio file: %w", err)
+	if s.onProgress != nil {
+		s.onProgress(trackID, copiedBytes, total)
 	}
 
 	result := &DownloadResult{
@@ -385,51 +391,47 @@ func (s *Service) DownloadTrack(trackID, title, artist, album string, durationSe
 		Artist:          artist,
 		Album:           album,
 		DurationSeconds: durationSec,
-		DurationMs:      int64(durationSec * 1000),
+		DurationMs:      int64(durationSec) * 1000,
+		VideoID:         trackID,
 	}
 
-	doc, errLyrics := s.lyricsService.FetchDocument(meta)
-	if errLyrics == nil && doc != nil {
-		lrcContent := doc.SyncedLyrics
-		if strings.TrimSpace(lrcContent) == "" && len(doc.Lines) > 0 {
-			lrcContent = lyrics.BuildSyncedLrc(doc.Lines)
-		}
-		if strings.TrimSpace(lrcContent) == "" && strings.TrimSpace(doc.PlainLyrics) != "" {
-			lrcContent = doc.PlainLyrics
-		}
+	if id, found := strings.CutPrefix(trackID, "spotify:"); found {
+		meta.SpotifyID = id
+	}
+	if s.lyricsService != nil {
+		doc, errLyrics := s.lyricsService.FetchDocument(meta)
+		if errLyrics == nil && doc != nil {
+			lrcContent := doc.SyncedLyrics
+			if strings.TrimSpace(lrcContent) == "" && len(doc.Lines) > 0 {
+				lrcContent = lyrics.BuildSyncedLrc(doc.Lines)
+			}
+			if strings.TrimSpace(lrcContent) == "" && strings.TrimSpace(doc.PlainLyrics) != "" {
+				lrcContent = doc.PlainLyrics
+			}
 
-		if strings.TrimSpace(lrcContent) != "" {
-			lrcFileName := baseName + ".lrc"
-			lrcFilePath := filepath.Join(targetDir, lrcFileName)
-			tempLrcPath := filepath.Join(targetDir, fmt.Sprintf(".tmp_%s_%d.lrc", cleanID, time.Now().UnixNano()))
-			if errW := os.WriteFile(tempLrcPath, []byte(lrcContent), 0644); errW == nil {
-				if errRen := os.Rename(tempLrcPath, lrcFilePath); errRen == nil {
+			if strings.TrimSpace(lrcContent) != "" {
+				lrcFileName := baseName + ".lrc"
+				lrcFilePath := filepath.Join(targetDir, lrcFileName)
+				if writeDownloadBytes(lrcFilePath, []byte(lrcContent)) == nil {
 					result.LyricsFilePath = lrcFilePath
 					result.HasSyncedLrc = doc.SyncedLyrics != "" || len(doc.Lines) > 0
-				} else {
-					_ = os.Remove(tempLrcPath)
 				}
 			}
-		}
 
-		if doc.Type == "syllable" || len(doc.Lines) > 0 {
-			ttmlContent := lyrics.GenerateTtml(title, artist, doc.Lines)
-			if strings.TrimSpace(ttmlContent) != "" {
-				ttmlFileName := baseName + ".ttml"
-				ttmlFilePath := filepath.Join(targetDir, ttmlFileName)
-				tempTtmlPath := filepath.Join(targetDir, fmt.Sprintf(".tmp_%s_%d.ttml", cleanID, time.Now().UnixNano()))
-				if errT := os.WriteFile(tempTtmlPath, []byte(ttmlContent), 0644); errT == nil {
-					if errRen := os.Rename(tempTtmlPath, ttmlFilePath); errRen == nil {
+			if doc.Type == "syllable" || len(doc.Lines) > 0 {
+				ttmlContent := lyrics.GenerateTtml(title, artist, doc.Lines)
+				if strings.TrimSpace(ttmlContent) != "" {
+					ttmlFileName := baseName + ".ttml"
+					ttmlFilePath := filepath.Join(targetDir, ttmlFileName)
+					if writeDownloadBytes(ttmlFilePath, []byte(ttmlContent)) == nil {
 						result.TtmlFilePath = ttmlFilePath
 						result.HasTtmlSyllable = true
-					} else {
-						_ = os.Remove(tempTtmlPath)
 					}
 				}
 			}
 		}
-	}
 
+	}
 	if s.catalog != nil {
 		s.catalog.Rescan()
 	}
@@ -468,7 +470,8 @@ func (s *Service) ListOfflineTracks() ([]OfflineTrack, error) {
 			directory := filepath.Join(s.offlineDir, entry.Name())
 			children, err := os.ReadDir(directory)
 			if err != nil {
-				return nil, err
+				log.Printf("read offline track directory: %v", err)
+				continue
 			}
 			for _, child := range children {
 				files = append(files, offlineEntry{directory, child})
@@ -599,7 +602,10 @@ func (s *Service) SetStreamOpener(open func(string) (*http.Response, error)) {
 
 func (s *Service) DownloadWithMetadata(track models.Track) (*DownloadResult, error) {
 	track.StreamURL = ""
-	result, err := s.DownloadTrack(track.ID, track.Title, track.Artist, track.Album, track.DurationSeconds)
+	track.ID = strings.TrimSpace(track.ID)
+	unlock := s.lockTrack(track.ID)
+	defer unlock()
+	result, err := s.downloadTrack(track.ID, track.Title, track.Artist, track.Album, track.DurationSeconds)
 	if err != nil {
 		return nil, err
 	}
@@ -607,22 +613,10 @@ func (s *Service) DownloadWithMetadata(track models.Track) (*DownloadResult, err
 	if err != nil {
 		return nil, err
 	}
-	metadataPath := result.AudioFilePath + ".json"
-	temporary, err := os.CreateTemp(filepath.Dir(result.AudioFilePath), ".tmp_metadata_*")
-	if err != nil {
+	if err := writeDownloadBytes(result.AudioFilePath+".json", data); err != nil {
 		return nil, err
 	}
-	defer os.Remove(temporary.Name())
-	if _, err := temporary.Write(data); err != nil {
-		temporary.Close()
-		return nil, err
-	}
-	if err := temporary.Close(); err != nil {
-		return nil, err
-	}
-	if err := os.Rename(temporary.Name(), metadataPath); err != nil {
-		return nil, err
-	}
+
 	return result, nil
 }
 

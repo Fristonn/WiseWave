@@ -104,7 +104,7 @@ func (watch *islandFullscreenWatch) refresh() {
 	if island == nil || island.window == nil || island.window.IsDestroyed() {
 		return
 	}
-	if watch.switching {
+	if watch.switching || !island.state.activePlayback() {
 		island.display(false)
 		return
 	}

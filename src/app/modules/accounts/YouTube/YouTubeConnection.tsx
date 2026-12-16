@@ -30,37 +30,44 @@ export function YouTubeConnection({ onImport }: { onImport?: (result: YouTubeImp
   const lastLinked = useRef(account?.linked ?? null);
   const timer = useRef<number | null>(null);
   const mounted = useRef(true);
-  const syncVersion = useRef(0);
+  const refreshCurrent = useRef(() => {});
 
   useEffect(() => {
     mounted.current = true;
+    let active = true;
     let reading = false;
-    const refresh = async () => {
-      if (reading) return;
+    let version = 0;
+    const refresh = async (invalidate = false) => {
+      if (invalidate) version++;
+      if (reading || !active) return;
       reading = true;
-      const version = syncVersion.current;
+      const request = version;
       try {
         const [nextAccount, nextLogin, nextSync] = await Promise.all([YouTubeAccount.status(), YouTubeLogin.status(), YouTubeAccount.syncStatus()]);
-        if (!mounted.current) return;
+        if (!active || request !== version) return;
         if (lastLinked.current === false && nextAccount.linked) { setModal(true); setClosing(false); }
         lastLinked.current = nextAccount.linked;
         setAccount(nextAccount); setLogin(nextLogin);
-        if (version === syncVersion.current) setSync(nextSync);
+        setSync(nextAccount.linked ? nextSync : null);
         if (!nextAccount.linked) { setModal(false); setImporting(null); }
       } catch {
         if (mounted.current) setError("youtube music sign-in works in the desktop app");
-      } finally { reading = false; }
+      } finally {
+        reading = false;
+        if (active && request !== version) void refresh();
+      }
     };
+    refreshCurrent.current = () => { void refresh(true); };
     void refresh();
     void YouTubeAccount.importStatus().then((status) => { if (mounted.current && status.phase === "importing") setImporting(status.source_id); }).catch(() => {});
     const offImport = events.youtubeImportChanged.on((status) => { if (mounted.current) setImporting(status.phase === "importing" ? status.source_id : null); });
     const poll = window.setInterval(() => { void refresh(); }, 1000);
-    const offAccount = events.youtubeAccountChanged.on(() => { void refresh(); });
-    const offSync = events.youtubeLibrarySyncChanged.on((status) => {
-      syncVersion.current++;
-      if (mounted.current) setSync(status);
+    const offAccount = events.youtubeAccountChanged.on((linked) => {
+      if (!linked) { setSync(null); setModal(false); }
+      void refresh(true);
     });
-    return () => { mounted.current = false; window.clearInterval(poll); offAccount(); offSync(); offImport(); if (timer.current !== null) window.clearTimeout(timer.current); };
+    const offSync = events.youtubeLibrarySyncChanged.on(() => { void refresh(true); });
+    return () => { active = false; mounted.current = false; refreshCurrent.current = () => {}; window.clearInterval(poll); offAccount(); offSync(); offImport(); if (timer.current !== null) window.clearTimeout(timer.current); };
   }, []);
 
   const closeModal = useCallback(() => {
@@ -78,9 +85,11 @@ export function YouTubeConnection({ onImport }: { onImport?: (result: YouTubeImp
       if (action === "start") await YouTubeLogin.start();
       else if (action === "cancel") await YouTubeLogin.cancel();
       else if (action === "logout") await YouTubeLogin.logout();
-      else { const status = await YouTubeAccount.syncLibrary(); if (mounted.current) setSync(status); }
-      const [nextAccount, nextLogin] = await Promise.all([YouTubeAccount.status(), YouTubeLogin.status()]);
-      if (mounted.current) { setAccount(nextAccount); setLogin(nextLogin); if (action === "logout") { setModal(false); setSync(null); setNote("logged out of youtube music"); } }
+      else await YouTubeAccount.syncLibrary();
+      refreshCurrent.current();
+      if (mounted.current && action === "logout") {
+        setModal(false); setSync(null); setNote("logged out of youtube music");
+      }
     } catch (cause) {
       if (mounted.current) setError(cause instanceof Error ? cause.message : "couldn't finish that youtube music action");
     } finally { if (mounted.current) setPending(false); }
@@ -137,9 +146,9 @@ export function YouTubeConnection({ onImport }: { onImport?: (result: YouTubeImp
       {loading ? <div className="account-sync-loading" role="status" aria-live="polite"><button className="account-sync-close" type="button" aria-label="Cancel loading" onClick={closeModal}><X size={18} /></button><div className="account-sync-spinner" aria-hidden="true"><i /><i /><i /></div><div className="account-sync-shimmer">{accountText.loading}</div><small>{accountText.reading}</small></div> : sync?.phase === "error" ? <div className="account-sync-error"><button className="account-sync-close" type="button" aria-label="Close library" onClick={closeModal}><X size={18} /></button><PlayerAlert reportSource="accounts" message={feedbackText(sync.error)} onDismiss={() => {}} /><button className="settings-btn" type="button" disabled={pending} onClick={() => { void act("sync"); }}>try again</button></div> : library ? <>
 
         <div className="account-sync-body"><div className="account-sync-profile">{account?.image_url ? <Artwork className="account-sync-avatar" src={account.image_url} size={68} /> : <span className="account-sync-avatar-fallback"><YouTubeIcon size={40} /></span>}<div><strong>{library.display_name}</strong>{username && <small>@{username}</small>}</div><button className="account-sync-close" type="button" disabled={Boolean(importing)} aria-label="Close library" onClick={closeModal}><X size={18} /></button></div>
-        <div className="account-sync-stats"><div><b>{library.liked_songs}</b><span>Liked music</span></div><div><b>{library.playlist_count}</b><span>Playlists</span></div></div>
+        <div className="account-sync-stats"><div><b>{library.liked_songs < 0 ? "—" : library.liked_songs}</b><span>Liked music</span></div><div><b>{library.playlist_count}</b><span>Playlists</span></div></div>
         <div className="account-sync-list player-scroll" aria-label="YouTube Music collections">
-          <div className="account-sync-row is-liked"><img className="account-sync-cover" src={youtubeLikedMusicArt} alt="" width={48} height={48} /><div className="account-sync-row-copy"><MarqueeText className="account-sync-row-title">Liked music</MarqueeText><span className="account-sync-row-meta">{library.liked_songs} tracks</span></div><button className="account-sync-import" type="button" disabled={!onImport || Boolean(importing) || !library.liked_songs} aria-busy={importing === "liked"} onClick={() => { void importCollection("liked"); }}>{importing === "liked" ? accountText.importing : "Import"}</button></div>
+          <div className="account-sync-row is-liked"><img className="account-sync-cover" src={youtubeLikedMusicArt} alt="" width={48} height={48} /><div className="account-sync-row-copy"><MarqueeText className="account-sync-row-title">Liked music</MarqueeText><span className="account-sync-row-meta">{library.liked_songs < 0 ? "count unavailable" : library.liked_songs + " tracks"}</span></div><button className="account-sync-import" type="button" disabled={!onImport || Boolean(importing) || !library.liked_songs} aria-busy={importing === "liked"} onClick={() => { void importCollection("liked"); }}>{importing === "liked" ? accountText.importing : "Import"}</button></div>
           {library.playlists.map((playlist) => <div className="account-sync-row" key={playlist.id}>{playlist.image_url ? <img className="account-sync-cover" src={playlist.image_url} alt="" width={48} height={48} referrerPolicy="no-referrer" /> : <span className="account-sync-cover empty" />}<div className="account-sync-row-copy"><MarqueeText className="account-sync-row-title">{playlist.name}</MarqueeText><MarqueeText className="account-sync-row-meta">{playlist.track_count ? `${playlist.track_count} tracks` : "Playlist"}{playlist.owner ? ` | Playlist by ${playlist.owner}` : ""}</MarqueeText></div><button className="account-sync-import" type="button" disabled={!onImport || Boolean(importing)} aria-busy={importing === playlist.id} onClick={() => { void importCollection(playlist.id); }}>{importing === playlist.id ? accountText.importing : "Import"}</button></div>)}
           {library.playlists.length === 0 && <p className="youtube-library-empty">no playlists in this youtube music account yet</p>}
         </div></div>

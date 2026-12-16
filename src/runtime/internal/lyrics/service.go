@@ -1,6 +1,7 @@
 package lyrics
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -40,10 +41,10 @@ func (s *Service) FetchLyrics(title, artist, album string, durationSeconds int) 
 
 func lyricsCacheKey(meta TrackMeta) string {
 	if cacheVideoID.MatchString(meta.VideoID) {
-		return "youtube:" + meta.VideoID
+		return fmt.Sprintf("youtube:%s:%d:%d", meta.VideoID, meta.DurationMs, meta.DurationSeconds)
 	}
 	normalize := func(value string) string { return strings.ToLower(strings.Join(strings.Fields(value), " ")) }
-	value, _ := json.Marshal([]interface{}{normalize(meta.Title), normalize(meta.Artist), normalize(meta.Album), meta.DurationSeconds, meta.VideoID, meta.ISRC, meta.SpotifyID})
+	value, _ := json.Marshal([]interface{}{normalize(meta.Title), normalize(meta.Artist), normalize(meta.Album), meta.DurationSeconds, meta.DurationMs, meta.VideoID, meta.ISRC, meta.SpotifyID})
 	return string(value)
 }
 
@@ -83,7 +84,11 @@ func (s *Service) FetchLyricsForTrack(meta TrackMeta, refresh ...bool) (*Record,
 			s.cacheLock.Unlock()
 			return record, nil
 		}
-		if record := s.disk.get(key); record != nil && lyricsDurationMatches(meta, record.Duration) {
+		record := s.disk.get(key)
+		if record == nil && cacheVideoID.MatchString(meta.VideoID) {
+			record = compatibleLegacyLyrics(s.disk.get("youtube:"+meta.VideoID), meta)
+		}
+		if record != nil && lyricsDurationMatches(meta, record.Duration) {
 			if s.cache == nil {
 				s.cache = make(map[string]cachedRecord)
 			}
@@ -143,15 +148,25 @@ func recordDocument(doc *LyricsDocument) *Record {
 	return &Record{Source: doc.Source, SourceURL: doc.SourceURL, Contributor: doc.Contributor, ContributorURL: doc.ContributorURL, Type: doc.Type, TrackName: doc.TrackName, ArtistName: doc.ArtistName, AlbumName: doc.AlbumName, Duration: doc.Duration, Instrumental: doc.Instrumental, PlainLyrics: doc.PlainLyrics, SyncedLyrics: doc.SyncedLyrics, Lines: doc.Lines}
 }
 
+func (s *Service) PruneExpiredMemory(now time.Time) {
+	s.cacheLock.Lock()
+	defer s.cacheLock.Unlock()
+	s.pruneExpiredMemory(now)
+}
+
+func (s *Service) pruneExpiredMemory(now time.Time) {
+	for key, cached := range s.cache {
+		if !now.Before(cached.expiresAt) {
+			delete(s.cache, key)
+		}
+	}
+}
+
 func (s *Service) trimMemoryCache(key string) {
 	if _, exists := s.cache[key]; exists || len(s.cache) < 256 {
 		return
 	}
-	for entry, cached := range s.cache {
-		if time.Now().After(cached.expiresAt) {
-			delete(s.cache, entry)
-		}
-	}
+	s.pruneExpiredMemory(time.Now())
 	if len(s.cache) >= 256 {
 		for entry := range s.cache {
 			delete(s.cache, entry)
@@ -172,29 +187,34 @@ func (s *Service) cacheDocument(key string, flight *lyricsFlight, doc *LyricsDoc
 	s.trimMemoryCache(key)
 	record := cloneRecord(recordDocument(doc))
 	record.Refining = refining
-	s.cache[key] = cachedRecord{record: record, expiresAt: time.Now().Add(24 * time.Hour)}
-	if !refining {
+	ttl := 24 * time.Hour
+	if doc.rejectedTiming && !refining {
+		ttl = time.Minute
+	}
+	s.cache[key] = cachedRecord{record: record, expiresAt: time.Now().Add(ttl)}
+	if !refining && !doc.rejectedTiming {
 		s.disk.put(key, record)
 	}
 }
 
 func (s *Service) collectLyrics(meta TrackMeta, key string, flight *lyricsFlight) {
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
 	results := make(chan *LyricsDocument, len(s.providers))
 	for _, provider := range s.providers {
 		go func(provider Provider) {
-			doc, err := provider.Fetch(meta)
+			doc, err := provider.Fetch(ctx, meta)
 			if err != nil {
 				doc = nil
 			} else if doc != nil && !lyricsDurationMatches(meta, doc.Duration) {
 				doc = nil
 			} else if doc != nil {
+				doc = withoutCollapsedLyricTiming(doc)
 				doc.Source = provider.Name()
 			}
 			results <- doc
 		}(provider)
 	}
-	deadline := time.NewTimer(12 * time.Second)
-	defer deadline.Stop()
 	var grace *time.Timer
 	var graceChannel <-chan time.Time
 	defer func() {
@@ -225,6 +245,7 @@ func (s *Service) collectLyrics(meta TrackMeta, key string, flight *lyricsFlight
 		close(flight.ready)
 	}
 	finish := func() {
+		cancel()
 		publish()
 		if best != nil {
 			s.cacheDocument(key, flight, best, false)
@@ -234,7 +255,8 @@ func (s *Service) collectLyrics(meta TrackMeta, key string, flight *lyricsFlight
 		select {
 		case doc := <-results:
 			remaining--
-			if documentQuality(doc) > documentQuality(best) {
+			quality, bestQuality := documentQuality(doc), documentQuality(best)
+			if quality > bestQuality || (quality == bestQuality && best != nil && best.rejectedTiming && doc != nil && !doc.rejectedTiming) {
 				best = doc
 				if best.TrackName == "" {
 					best.TrackName = meta.Title
@@ -260,12 +282,40 @@ func (s *Service) collectLyrics(meta TrackMeta, key string, flight *lyricsFlight
 		case <-graceChannel:
 			publish()
 			graceChannel = nil
-		case <-deadline.C:
+		case <-ctx.Done():
 			finish()
 			return
 		}
 	}
 	finish()
+}
+
+func compatibleLegacyLyrics(record *Record, meta TrackMeta) *Record {
+	if record == nil || meta.DurationMs < 0 || record.Duration != float64(meta.DurationMs)/1000 {
+		return nil
+	}
+	if len(record.Lines) == 0 {
+		if record.SyncedLyrics == "" {
+			return record
+		}
+		return nil
+	}
+	var end int64
+	for _, line := range record.Lines {
+		if line.StartTimeMs < 0 || line.StartTimeMs > meta.DurationMs || line.EndTimeMs > meta.DurationMs {
+			return nil
+		}
+		end = max(end, line.EndTimeMs)
+		for _, word := range line.Syllables {
+			if word.StartTimeMs < 0 || word.StartTimeMs > meta.DurationMs || word.EndTimeMs > meta.DurationMs {
+				return nil
+			}
+		}
+	}
+	if !strings.HasPrefix(record.Source, "youtube_") || end == meta.DurationMs {
+		return record
+	}
+	return nil
 }
 
 func lyricsDurationMatches(meta TrackMeta, duration float64) bool {

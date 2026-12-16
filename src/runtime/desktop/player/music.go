@@ -42,16 +42,15 @@ func audioFailureDiagnostic(err error) string {
 }
 
 type Music struct {
-	client        *innertube.Client
-	saavn         *jiosaavn.Client
-	gaana         *gaana.Client
-	spotify       *spotify.Client
-	lyrics        *lyrics.Service
-	streams       *cache.StreamCache
-	http          *http.Client
-	downloadsOnce sync.Once
-	downloads     *downloader.Service
-	downloadsErr  error
+	client      *innertube.Client
+	saavn       *jiosaavn.Client
+	gaana       *gaana.Client
+	spotify     *spotify.Client
+	lyrics      *lyrics.Service
+	streams     *cache.StreamCache
+	http        *http.Client
+	downloadsMu sync.Mutex
+	downloads   *downloader.Service
 }
 
 func NewMusic() *Music {
@@ -63,6 +62,29 @@ func NewMusicWithTokens(tokens func(context.Context, string, string) (string, st
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = 10 * time.Second
 	return &Music{client: client, saavn: jiosaavn.NewClient(), gaana: gaana.NewClient(), spotify: spotify.NewClient(), lyrics: lyrics.NewService(client.MusicClient), streams: cache.NewStreamCache(), http: &http.Client{Transport: transport, CheckRedirect: jiosaavn.CheckMediaRedirect}}
+}
+
+func MaintainTransientCaches(ctx context.Context, m *Music) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			pruneTransientCaches(m, now)
+		}
+	}
+}
+
+func ReleaseIdleResources(m *Music) {
+	pruneTransientCaches(m, time.Now())
+	m.http.CloseIdleConnections()
+}
+
+func pruneTransientCaches(m *Music, now time.Time) {
+	m.streams.PruneExpired(now)
+	m.lyrics.PruneExpiredMemory(now)
 }
 
 func (m *Music) ResolveLink(raw string) (*models.Track, error) {
@@ -172,11 +194,19 @@ func validTrackID(id string) bool {
 }
 
 func (m *Music) Search(query string) ([]models.Track, error) {
+	return m.searchTracks(context.Background(), query)
+}
+
+func SpotifyTrackSearcher(m *Music) func(context.Context, string) ([]models.Track, error) {
+	return m.searchTracks
+}
+
+func (m *Music) searchTracks(ctx context.Context, query string) ([]models.Track, error) {
 	query = strings.TrimSpace(query)
 	if query == "" || len(query) > 512 {
 		return nil, errors.New("Invalid search query")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	tracks, err := m.client.MusicClient.SearchTracks(ctx, query)
 	if err != nil {
@@ -343,7 +373,7 @@ func (m *Music) Lyrics(title, artist, album string, duration int, id string) (*l
 	if err != nil {
 		return nil, errors.New("Lyrics are unavailable")
 	}
-	return result, nil
+	return lyrics.AlignRecordingTiming(id, result), nil
 }
 
 type CanvasResult struct {

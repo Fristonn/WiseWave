@@ -145,7 +145,7 @@ func (a *YouTubeAccount) SyncLibrary() (YouTubeSyncStatus, error) {
 			snapshot.PlaylistCount = len(snapshot.Playlists)
 			liked, likedErr := readYouTubeCollection(ctx, client, "LM")
 			if likedErr != nil {
-				err = likedErr
+				snapshot.LikedSongs = -1
 			} else {
 				snapshot.LikedSongs = len(liked)
 			}
@@ -197,13 +197,14 @@ func (a *YouTubeAccount) Import(sourceID string) (result YouTubeImportResult, re
 	liked := sourceID == "liked"
 	total := 0
 	if liked && a.library != nil {
-		total = a.library.LikedSongs
+		total = max(0, a.library.LikedSongs)
 	}
 	if !liked {
 		if a.library != nil {
 			for _, playlist := range a.library.Playlists {
 				if playlist.ID == sourceID {
 					id, title, cover = playlist.ID, playlist.Name, playlist.ImageURL
+					total = max(0, playlist.TrackCount)
 					break
 				}
 			}
@@ -250,6 +251,7 @@ func (a *YouTubeAccount) Import(sourceID string) (result YouTubeImportResult, re
 			return
 		}
 		a.importStatus.Done = done
+		a.importStatus.Total = max(a.importStatus.Total, done)
 		a.importStatus.Matched = done
 		status := a.importStatus
 		a.mu.Unlock()

@@ -252,7 +252,9 @@ export function Player() {
   }, [navigate]);
   const createLibraryPlaylist = useCallback((name: string, description: string, cover?: string) => {
     const playlist = library.create(name, description, cover);
+    if (!playlist) return false;
     navigate({ view: "playlist", playlistId: playlist.id });
+    return true;
   }, [library.create, navigate]);
   const goBack = useCallback(() => pageIndex > 0 ? goHistory(pageIndex - 1) : navigate({ view: "home" }), [pageIndex, goHistory, navigate]);
   const openMediaViewer = useCallback(() => setMediaViewer(true), []);
@@ -299,6 +301,7 @@ export function Player() {
   }, []);
   const [miniOpen, setMiniOpen] = useState(false);
   const [islandOpen, setIslandOpen] = useState(false);
+  const lastIslandActivity = useRef("");
   const miniChannel = useRef<BroadcastChannel | null>(null);
   const miniArtist = useRef<(track: Track) => void>(() => {});
   miniArtist.current = (artist) => { navigate({ view: "artist", artist }); void TrayControl.action("open").catch(() => music.setError("couldn't open the player")); };
@@ -312,6 +315,7 @@ export function Player() {
   const stateRef = useRef(miniState);
   stateRef.current = miniState;
   const islandReducedMotion = document.documentElement.dataset.motion === "reduce";
+  const islandPlaying = music.playing && !music.trackLoading && !music.buffering && Boolean(music.track && music.playbackState?.track_id === music.track.id && music.playbackState.playing);
   useEffect(() => {
     let active = true;
     const bus = new BroadcastChannel("wisewave-mini");
@@ -345,8 +349,15 @@ export function Player() {
   }, []);
   useEffect(() => {
     if (miniOpen) miniChannel.current?.postMessage({ type: "state", state: miniState });
-    if (islandOpen) void IslandWindow.update({ ...miniState, repeatMode: music.repeatMode, loading: music.trackLoading, buffering: music.buffering, reducedMotion: islandReducedMotion }).catch(() => music.setError("couldn't update the island"));
-  }, [miniOpen, islandOpen, music.track, music.trackLoading, music.buffering, music.playing, music.position, music.duration, music.volume, music.muted, music.queue.length, music.upNext.length, music.repeatMode, music.autoplay, isLiked, islandReducedMotion]);
+    const activity = JSON.stringify([currentTrackID, islandPlaying]);
+    if (islandOpen || activity !== lastIslandActivity.current) {
+      lastIslandActivity.current = activity;
+      void IslandWindow.update({ ...miniState, playing: islandPlaying, repeatMode: music.repeatMode, loading: music.trackLoading, buffering: music.buffering, reducedMotion: islandReducedMotion }).catch(() => {
+        if (lastIslandActivity.current === activity) lastIslandActivity.current = "";
+        if (islandOpen) music.setError("couldn't update the island");
+      });
+    }
+  }, [miniOpen, islandOpen, islandPlaying, currentTrackID, music.track, music.trackLoading, music.buffering, music.playing, music.position, music.duration, music.volume, music.muted, music.queue.length, music.upNext.length, music.repeatMode, music.autoplay, isLiked, islandReducedMotion]);
   const toggleMini = () => { void MiniWindow.toggle().catch(() => music.setError("couldn't toggle the mini player")); };
   const warmMini = () => { if (!miniOpen) void MiniWindow.warm().catch(() => {}); };
   useEffect(() => {
@@ -395,7 +406,7 @@ export function Player() {
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
   });
-  return <PlaylistMenuProvider playlists={library.playlists} onEdit={library.edit} onDelete={(playlist) => { library.removePlaylist(playlist.id); if (page.view === "playlist" && page.playlistId === playlist.id) navigate({ view: "home" }); }} onPlay={(playlist) => { if (playlist.tracks.length) music.play(playlist.tracks[0], playlist.tracks, { collection: true }); }} onQueue={(playlist) => music.setQueue((items) => [...items, ...playlist.tracks.filter((track, index, tracks) => !items.some((item) => item.id === track.id) && tracks.findIndex((item) => item.id === track.id) === index)])}><SongMenuProvider onDownload={downloads.download} onDeleteDownload={async (track) => { if (!await downloads.remove(track)) music.setError("couldn’t delete this download. try again"); }} downloadState={downloads.state} liked={library.liked} playlists={library.playlists} onLike={library.toggleLike} onAdd={library.add} onCreateAndAdd={(name, description, track, cover) => library.create(name, description, cover, track)} onRemove={library.remove} onRemoveRecent={(track) => music.removeFromHistory(track.id)} onRemoveQueue={(index, track) => music.setQueue((items) => items[index]?.id === track.id ? items.filter((_, itemIndex) => itemIndex !== index) : items)} onQueue={(track) => music.setQueue((items) => items.some((item) => item.id === track.id) ? items : [...items, track])} onArtist={(track) => navigate({ view: "artist", artist: { artist: track.artist, artist_id: track.artist_id } })} onAlbum={(id) => navigate({ view: "album", albumId: id })} hasMixFallback={music.forYou.length > 0} onRadio={(track) => { const request = ++mixRequestRef.current; const current = currentTrackRef.current; void loadMix(track, library.liked, music.forYou, false).then((tracks) => { if (request === mixRequestRef.current && currentTrackRef.current === current && tracks.length) music.play(tracks[0], tracks, { collection: true }); }).catch(() => { if (request === mixRequestRef.current) music.setError("couldn’t load this mix"); }); }} onError={music.setError}><>
+  return <PlaylistMenuProvider playlists={library.playlists} onEdit={library.edit} onDelete={(playlist) => { library.removePlaylist(playlist.id); if (page.view === "playlist" && page.playlistId === playlist.id) navigate({ view: "home" }); }} onPlay={(playlist) => { if (playlist.tracks.length) music.play(playlist.tracks[0], playlist.tracks, { collection: true }); }} onQueue={(playlist) => music.setQueue((items) => [...items, ...playlist.tracks.filter((track, index, tracks) => !items.some((item) => item.id === track.id) && tracks.findIndex((item) => item.id === track.id) === index)])}><SongMenuProvider currentLyrics={music.track ? { trackID: music.track.id, record: music.lyricsCredit, loading: music.lyricsLoading } : undefined} onDownload={downloads.download} onDeleteDownload={async (track) => { if (!await downloads.remove(track)) music.setError("couldn’t delete this download. try again"); }} downloadState={downloads.state} liked={library.liked} playlists={library.playlists} onLike={library.toggleLike} onAdd={library.add} onCreateAndAdd={(name, description, track, cover) => Boolean(library.create(name, description, cover, track))} onRemove={library.remove} onRemoveRecent={(track) => music.removeFromHistory(track.id)} onRemoveQueue={(index, track) => music.setQueue((items) => items[index]?.id === track.id ? items.filter((_, itemIndex) => itemIndex !== index) : items)} onQueue={(track) => music.setQueue((items) => items.some((item) => item.id === track.id) ? items : [...items, track])} onArtist={(track) => navigate({ view: "artist", artist: { artist: track.artist, artist_id: track.artist_id } })} onAlbum={(id) => navigate({ view: "album", albumId: id })} hasMixFallback={music.forYou.length > 0} onRadio={(track) => { const request = ++mixRequestRef.current; const current = currentTrackRef.current; void loadMix(track, library.liked, music.forYou, false).then((tracks) => { if (request === mixRequestRef.current && currentTrackRef.current === current && tracks.length) music.play(tracks[0], tracks, { collection: true }); }).catch(() => { if (request === mixRequestRef.current) music.setError("couldn’t load this mix"); }); }} onError={music.setError}><>
     {fullscreen && <FullscreenPlayer music={music} onClose={closeFullscreen} liked={isLiked} onLike={() => { if (music.track) library.toggleLike(music.track); }} />}
     <PlayerSurface suspended={fullscreen}>
     <header className="topbar">

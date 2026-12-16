@@ -1,6 +1,7 @@
 package lyrics
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -27,13 +28,13 @@ func (a *AmllProvider) Name() string {
 	return "amll"
 }
 
-func (a *AmllProvider) Fetch(meta TrackMeta) (*LyricsDocument, error) {
+func (a *AmllProvider) Fetch(ctx context.Context, meta TrackMeta) (*LyricsDocument, error) {
 	if meta.SpotifyID == "" || !spotifyIDPattern.MatchString(meta.SpotifyID) {
 		return nil, fmt.Errorf("valid 22-character spotify id required for amll")
 	}
 
 	url := fmt.Sprintf("https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main/spotify-lyrics/%s.ttml", meta.SpotifyID)
-	req, err := http.NewRequest("GET", url, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
 	if err != nil {
 		return nil, err
 	}

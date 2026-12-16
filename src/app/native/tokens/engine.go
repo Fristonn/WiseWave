@@ -34,9 +34,7 @@ type Engine struct {
 }
 
 func New() *Engine {
-	e := &Engine{client: &http.Client{Timeout: 12 * time.Second}}
-	e.ensureWindow()
-	return e
+	return &Engine{client: &http.Client{Timeout: 12 * time.Second}}
 }
 
 func (e *Engine) ensureWindow() {
@@ -69,12 +67,6 @@ func (e *Engine) ReleaseIdle(stillIdle func() bool) {
 	e.expires = time.Time{}
 	e.visitor, e.session = "", ""
 	w.Destroy()
-}
-
-func (e *Engine) Warm() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.ensureWindow()
 }
 
 func (e *Engine) post(ctx context.Context, method string, data any) ([]byte, error) {
@@ -247,6 +239,9 @@ func (e *Engine) Tokens(ctx context.Context, videoID, visitor string) (string, s
 	defer e.mu.Unlock()
 	if visitor == "" {
 		return "", "", errors.New("visitor data unavailable")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", "", err
 	}
 	e.ensureWindow()
 	if time.Now().After(e.expires) {

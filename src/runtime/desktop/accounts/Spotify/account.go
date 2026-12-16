@@ -1,6 +1,7 @@
 package spotify
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -92,6 +93,7 @@ type SpotifyAccount struct {
 	likedSongs    int
 	search        trackSearcher
 	importing     bool
+	importCancel  context.CancelFunc
 	importErr     string
 	importSource  string
 	importDone    int
@@ -162,6 +164,7 @@ func (a *SpotifyAccount) connect(spDc string, spKey string) (SpotifyAccountStatu
 	}
 	a.mu.Lock()
 	a.epoch++
+	a.clearImportLocked()
 	a.spDc = spDc
 	a.spKey = spKey
 	a.displayName = ""
@@ -179,6 +182,7 @@ func (a *SpotifyAccount) connect(spDc string, spKey string) (SpotifyAccountStatu
 		a.mu.Lock()
 		if a.epoch == epoch {
 			a.epoch++
+			a.clearImportLocked()
 			a.spDc = ""
 			a.spKey = ""
 		}
@@ -297,13 +301,7 @@ func (a *SpotifyAccount) disconnect(expectedSpDc string, expectedEpoch uint64) b
 	a.playlistsN = 0
 	a.playlistTot = 0
 	a.likedSongs = 0
-	a.importing = false
-	a.importErr = ""
-	a.importSource = ""
-	a.importDone = 0
-	a.importTotal = 0
-	a.importMatched = 0
-	a.importStage = ""
+	a.clearImportLocked()
 	path := a.path
 	a.mu.Unlock()
 	if path != "" {

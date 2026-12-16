@@ -45,11 +45,11 @@ func NewSimpMusicProvider() *remoteLyricsProvider {
 }
 func (p *remoteLyricsProvider) Name() string { return p.name }
 
-func (p *remoteLyricsProvider) Fetch(meta TrackMeta) (*LyricsDocument, error) {
+func (p *remoteLyricsProvider) Fetch(ctx context.Context, meta TrackMeta) (*LyricsDocument, error) {
 	if strings.TrimSpace(meta.Title) == "" || strings.TrimSpace(meta.Artist) == "" {
 		return nil, errRemoteLyrics
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	switch p.name {
 	case "youlyplus":

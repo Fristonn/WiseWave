@@ -5,9 +5,9 @@ export function PlaylistArtworkPlaceholder({ className = "" }: { className?: str
   return <span className={`playlist-artwork-placeholder ${className}`} aria-hidden="true"><ListMusic /></span>;
 }
 
-export function PlaylistArtwork({ src, size, className = "" }: { src: string; size: number; className?: string }) {
+export function PlaylistArtwork({ src, size, className = "", viewportOnly = false }: { src: string; size: number; className?: string; viewportOnly?: boolean }) {
   if (/^(data:|blob:)/i.test(src)) {
-    return <span className={`artwork ${className}`}><img src={src} alt="" /></span>;
+    return <span className={`artwork ${className}`}><img src={src} alt="" loading={viewportOnly ? "lazy" : undefined} /></span>;
   }
-  return <Artwork src={src} size={size} className={className} />;
+  return <Artwork src={src} size={size} className={className} viewportOnly={viewportOnly} />;
 }

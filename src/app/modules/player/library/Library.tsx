@@ -30,7 +30,7 @@ function tracksMeta(tracks: LibraryTrack[]) {
   return `${songs} ${songs === 1 ? "song" : "songs"} of ${minutes} ${minutes === 1 ? "minute" : "minutes"}`;
 }
 
-export function Library({ width, snapCollapsed, onCloseDrawer, resizing, liked, playlists, active, onOpen, onCreate, downloadCount, downloadingCount }: { width: number; snapCollapsed: boolean; onCloseDrawer?: () => void; resizing: boolean; liked: LibraryTrack[]; playlists: Playlist[]; active: string; onOpen: (id: string) => void; onCreate: (name: string, description: string, cover?: string) => void; downloadCount: number; downloadingCount: number }) {
+export function Library({ width, snapCollapsed, onCloseDrawer, resizing, liked, playlists, active, onOpen, onCreate, downloadCount, downloadingCount }: { width: number; snapCollapsed: boolean; onCloseDrawer?: () => void; resizing: boolean; liked: LibraryTrack[]; playlists: Playlist[]; active: string; onOpen: (id: string) => void; onCreate: (name: string, description: string, cover?: string) => boolean; downloadCount: number; downloadingCount: number }) {
   const openPlaylistMenu = usePlaylistMenu();
   const [searchOpen, setSearchOpen] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -121,7 +121,7 @@ export function Library({ width, snapCollapsed, onCloseDrawer, resizing, liked, 
       </button>
     </div>
     <nav className="library-list player-scroll" aria-label="Playlists">{visible.length ? visible.map((playlist) => <button className="library-item" type="button" aria-current={active === playlist.id ? "page" : undefined} key={playlist.id} onContextMenu={(event) => openPlaylistMenu(event, playlist)} onClick={() => onOpen(playlist.id)}>{playlist.cover ? <span className="playlist-cover"><PlaylistArtwork src={playlist.cover} size={48} /></span> : <PlaylistArtworkPlaceholder className="playlist-cover" />}<span className="library-item-copy"><MarqueeText className="library-item-title">{playlist.name}</MarqueeText><MarqueeText className="library-item-meta">{tracksMeta(playlist.tracks)}</MarqueeText></span></button>) : <div className="library-empty"><ListMusic size={24} /><strong>no playlists found</strong><span>{query ? "try another search" : "create a playlist to get started"}</span></div>}</nav>
-    {creating && <PlaylistDialog onClose={() => setCreating(false)} onCreate={(name, description, cover) => { onCreate(name, description, cover); setCreating(false); }} />}
+    {creating && <PlaylistDialog onClose={() => setCreating(false)} onCreate={onCreate} />}
 
   </aside>;
 }

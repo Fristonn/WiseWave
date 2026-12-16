@@ -1,6 +1,7 @@
 package spotify
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha1"
 	"encoding/base32"
@@ -22,10 +23,10 @@ const (
 )
 
 type InternalToken struct {
-	AccessToken                         string `json:"accessToken"`
-	AccessTokenExpirationTimestampMs    int64  `json:"accessTokenExpirationTimestampMs"`
-	IsAnonymous                         bool   `json:"isAnonymous"`
-	ClientID                            string `json:"clientId"`
+	AccessToken                      string `json:"accessToken"`
+	AccessTokenExpirationTimestampMs int64  `json:"accessTokenExpirationTimestampMs"`
+	IsAnonymous                      bool   `json:"isAnonymous"`
+	ClientID                         string `json:"clientId"`
 }
 
 type nuance struct {
@@ -38,6 +39,10 @@ type serverTimeResponse struct {
 }
 
 func FetchTokenFromCookie(spDc string, spKey ...string) (InternalToken, error) {
+	return fetchTokenFromCookie(context.Background(), spDc, spKey...)
+}
+
+func fetchTokenFromCookie(ctx context.Context, spDc string, spKey ...string) (InternalToken, error) {
 	spDc = strings.TrimSpace(spDc)
 	spDc = strings.TrimPrefix(spDc, "sp_dc=")
 	if spDc == "" {
@@ -48,11 +53,11 @@ func FetchTokenFromCookie(spDc string, spKey ...string) (InternalToken, error) {
 		key = strings.TrimSpace(strings.TrimPrefix(spKey[0], "sp_key="))
 	}
 	client := &http.Client{Timeout: 15 * time.Second}
-	secret, version, err := fetchNuance(client)
+	secret, version, err := fetchNuance(ctx, client)
 	if err != nil {
 		return InternalToken{}, err
 	}
-	serverTime, err := fetchServerTime(client)
+	serverTime, err := fetchServerTime(ctx, client)
 	if err != nil {
 		return InternalToken{}, err
 	}
@@ -61,7 +66,7 @@ func FetchTokenFromCookie(spDc string, spKey ...string) (InternalToken, error) {
 		return InternalToken{}, err
 	}
 	endpoint := fmt.Sprintf("%s?reason=transport&productType=web-player&totp=%s&totpServer=%s&totpVer=%d", tokenURL, totp, totp, version)
-	req, err := http.NewRequest(http.MethodGet, endpoint, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return InternalToken{}, err
 	}
@@ -94,8 +99,8 @@ func FetchTokenFromCookie(spDc string, spKey ...string) (InternalToken, error) {
 	return token, nil
 }
 
-func fetchNuance(client *http.Client) (string, int, error) {
-	req, err := http.NewRequest(http.MethodGet, nuanceGistURL, nil)
+func fetchNuance(ctx context.Context, client *http.Client) (string, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, nuanceGistURL, nil)
 	if err != nil {
 		return "", 0, err
 	}
@@ -125,8 +130,8 @@ func fetchNuance(client *http.Client) (string, int, error) {
 	return best.Secret, best.Version, nil
 }
 
-func fetchServerTime(client *http.Client) (int64, error) {
-	req, err := http.NewRequest(http.MethodGet, serverTimeURL, nil)
+func fetchServerTime(ctx context.Context, client *http.Client) (int64, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, serverTimeURL, nil)
 	if err != nil {
 		return 0, err
 	}

@@ -173,7 +173,10 @@ export function PlayerBar({
   const repeatPressed = music.repeatMode !== "off";
 
   return (
-    <footer className={`player-bar ${lyricsOpen && music.track ? "player-bar-lyrics" : ""}`}>
+    <footer className={`player-bar ${lyricsOpen && music.track ? "player-bar-lyrics" : ""}`} onContextMenu={(event) => {
+      if (!music.track || (event.target instanceof Element && event.target.closest(".player-popover"))) return;
+      openSongMenu(event, music.track, { kind: "player-bar" });
+    }}>
       <div className="track-info">
         {music.track && (
           <>
@@ -183,7 +186,7 @@ export function PlayerBar({
               </button>
             </Tooltip>
             <div className="track-info-text">
-              <div className="bar-title song-menu-title" onContextMenu={(event) => { if (music.track) openSongMenu(event, music.track); }}>
+              <div className="bar-title song-menu-title">
                 <span className="explicit-title"><ExplicitBadge explicit={music.track.is_explicit} /><MarqueeText className="track-title">{music.track.title}</MarqueeText></span>
               </div>
               <MarqueeText className="track-artist" title={music.track.artist}>

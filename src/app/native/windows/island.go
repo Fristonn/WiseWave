@@ -34,6 +34,10 @@ type IslandState struct {
 	ReducedMotion bool         `json:"reducedMotion"`
 }
 
+func (state IslandState) activePlayback() bool {
+	return state.Track != nil && state.Track.ID != "" && state.Playing && !state.Loading && !state.Buffering
+}
+
 type IslandCommand struct {
 	Action  string  `json:"action"`
 	Value   float64 `json:"value"`
@@ -51,6 +55,7 @@ type IslandWindow struct {
 	grabCursor       islandGrabCursor
 	fullscreen       islandFullscreenWatch
 	suspended        bool
+	requested        bool
 	appearance       uint64
 	fadeStarted      time.Time
 	bufferStarted    time.Time
@@ -102,11 +107,20 @@ type IslandWindow struct {
 }
 
 func (island *IslandWindow) open(parent *mygo.Window) {
+	island.parent = parent
+	island.requested = true
+	island.syncPlaybackVisibility()
+}
+
+func (island *IslandWindow) syncPlaybackVisibility() {
+	if !island.requested || !island.state.activePlayback() {
+		island.display(false)
+		return
+	}
 	if island.window != nil && !island.window.IsDestroyed() {
 		island.fullscreen.refresh()
 		return
 	}
-	island.parent = parent
 	island.suspended = true
 	island.target, island.phase = 0, 0
 	island.swipeDown, island.seeking = false, false
@@ -180,6 +194,7 @@ func (island *IslandWindow) setEfficiencyIdle(idle bool) {
 }
 
 func (island *IslandWindow) display(visible bool) {
+	visible = visible && island.requested && island.state.activePlayback()
 	window := island.window
 	if window == nil || window.IsDestroyed() {
 		return
@@ -249,6 +264,9 @@ func (island *IslandWindow) Update(state IslandState) {
 			island.songPendingUntil = time.Time{}
 		}
 		island.state = state
+		if previous.activePlayback() != state.activePlayback() {
+			island.syncPlaybackVisibility()
+		}
 		if island.trackID() != island.seekTrack {
 			island.seekPending = false
 		}
@@ -271,6 +289,7 @@ func (island *IslandWindow) Update(state IslandState) {
 func (island *IslandWindow) Close() { mygo.RunOnMain(island.close) }
 
 func (island *IslandWindow) close() {
+	island.requested = false
 	if island.window != nil && !island.window.IsDestroyed() {
 		island.window.Close()
 	}

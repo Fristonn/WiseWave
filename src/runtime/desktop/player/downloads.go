@@ -27,50 +27,52 @@ type DownloadProgress struct {
 var DownloadProgressChanged = mygo.NewEvent[DownloadProgress]("download-progress-changed")
 
 func (m *Music) downloadService() (*downloader.Service, error) {
-	m.downloadsOnce.Do(func() {
-		directory, err := mygo.App.Path(mygo.PathUserData)
-		if err != nil || strings.TrimSpace(directory) == "" {
-			directory, err = os.UserConfigDir()
-			if err != nil {
-				m.downloadsErr = err
-				return
-			}
-			directory = filepath.Join(directory, "WiseWave")
+	m.downloadsMu.Lock()
+	defer m.downloadsMu.Unlock()
+	if m.downloads != nil {
+		return m.downloads, nil
+	}
+
+	directory, err := mygo.App.Path(mygo.PathUserData)
+	if err != nil || strings.TrimSpace(directory) == "" {
+		directory, err = os.UserConfigDir()
+		if err != nil {
+			return nil, err
 		}
-		directory = filepath.Join(directory, "downloads")
-		if err := os.MkdirAll(filepath.Join(directory, "offline"), 0755); err != nil {
-			m.downloadsErr = err
-			return
-		}
-		m.downloads = downloader.NewService(nil, directory, m.client, m.saavn, m.gaana, m.spotify, m.lyrics, m.streams)
-		m.downloads.SetPerSongFolders(true)
-		m.downloads.SetProgressCallback(func(id string, received, total int64) {
-			_ = DownloadProgressChanged.Broadcast(DownloadProgress{TrackID: id, Received: received, Total: total})
-		})
-		m.downloads.SetStreamResolver(func(id, title, artist string) (string, error) {
-			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-			defer cancel()
-			stream, err := m.resolveAudio(ctx, id, 0)
-			if err != nil {
-				return "", errors.New("Audio is unavailable for download")
-			}
-			if stream.IsHLS || strings.Contains(strings.ToLower(stream.MimeType), "mpegurl") {
-				return "", errors.New("This stream cannot be saved for offline playback")
-			}
-			return stream.URL, nil
-		})
-		m.downloads.SetStreamOpener(func(url string) (*http.Response, error) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-			response, err := openAudioStream(ctx, m.http, url, audioUserAgent)
-			if err != nil {
-				cancel()
-				return nil, err
-			}
-			response.Body = &downloadBody{ReadCloser: response.Body, cancel: cancel}
-			return response, nil
-		})
+		directory = filepath.Join(directory, "WiseWave")
+	}
+	directory = filepath.Join(directory, "downloads")
+	if err := os.MkdirAll(filepath.Join(directory, "offline"), 0755); err != nil {
+		return nil, err
+	}
+	m.downloads = downloader.NewService(nil, directory, m.client, m.saavn, m.gaana, m.spotify, m.lyrics, m.streams)
+	m.downloads.SetPerSongFolders(true)
+	m.downloads.SetProgressCallback(func(id string, received, total int64) {
+		_ = DownloadProgressChanged.Broadcast(DownloadProgress{TrackID: id, Received: received, Total: total})
 	})
-	return m.downloads, m.downloadsErr
+	m.downloads.SetStreamResolver(func(id, title, artist string) (string, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		stream, err := m.resolveAudio(ctx, id, 0)
+		if err != nil {
+			return "", errors.New("Audio is unavailable for download")
+		}
+		if stream.IsHLS || strings.Contains(strings.ToLower(stream.MimeType), "mpegurl") {
+			return "", errors.New("This stream cannot be saved for offline playback")
+		}
+		return stream.URL, nil
+	})
+	m.downloads.SetStreamOpener(func(url string) (*http.Response, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		response, err := openAudioStream(ctx, m.http, url, audioUserAgent)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		response.Body = &downloadBody{ReadCloser: response.Body, cancel: cancel}
+		return response, nil
+	})
+	return m.downloads, nil
 }
 
 type downloadBody struct {

@@ -10,17 +10,21 @@ const previewCache = new Map<string, Timed<SearchPreview>>();
 const previewInflight = new Map<string, Promise<SearchPreview>>();
 
 let expiryTimer: number | undefined;
+let disposed = false;
 
 function scheduleExpiry() {
-  if (expiryTimer === undefined && document.documentElement.dataset.performanceBackground === "true" && (pageCache.size || previewCache.size)) {
-    expiryTimer = window.setTimeout(sweepExpired, TTL_MS);
+  if (disposed || expiryTimer !== undefined) return;
+  let nextExpiry = Infinity;
+  for (const cache of [pageCache, previewCache]) {
+    for (const entry of cache.values()) nextExpiry = Math.min(nextExpiry, entry.expires);
+  }
+  if (Number.isFinite(nextExpiry)) {
+    expiryTimer = window.setTimeout(sweepExpired, Math.max(0, nextExpiry - Date.now()));
   }
 }
 
 function sweepExpired() {
-  window.clearTimeout(expiryTimer);
   expiryTimer = undefined;
-  if (document.documentElement.dataset.performanceBackground !== "true") return;
   const now = Date.now();
   for (const cache of [pageCache, previewCache]) {
     for (const [key, entry] of cache) if (entry.expires <= now) cache.delete(key);
@@ -28,9 +32,8 @@ function sweepExpired() {
   scheduleExpiry();
 }
 
-document.addEventListener("wisewave-performance-background-changed", sweepExpired);
 if (import.meta.hot) import.meta.hot.dispose(() => {
-  document.removeEventListener("wisewave-performance-background-changed", sweepExpired);
+  disposed = true;
   window.clearTimeout(expiryTimer);
 });
 
@@ -55,6 +58,7 @@ function cachedLoad<T>(cache: Map<string, Timed<T>>, inflight: Map<string, Promi
   if (pending) return pending;
   const request = load().then((value) => {
     if (!value) throw new Error("search returned no response");
+    if (disposed) return value;
     if (cache.size >= MAX_ENTRIES) {
       const oldest = cache.keys().next().value;
       if (oldest !== undefined) cache.delete(oldest);

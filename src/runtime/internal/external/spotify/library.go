@@ -2,6 +2,7 @@ package spotify
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -210,15 +211,15 @@ func fetchAllPlaylistsGQL(client *http.Client, accessToken string, onPage func(l
 	for page := 0; page < maxPlaylistPages; page++ {
 		offset := page * playlistPage
 		raw, err := graphqlPost(client, accessToken, "libraryV3", hashLibraryV3, map[string]any{
-			"filters":                     []string{"Playlists"},
-			"order":                       nil,
-			"textFilter":                  "",
-			"features":                    []string{"LIKED_SONGS", "YOUR_EPISODES_V2", "PRERELEASES", "EVENTS"},
-			"limit":                       playlistPage,
-			"offset":                      offset,
-			"flatten":                     true,
-			"expandedFolders":             []any{},
-			"folderUri":                   nil,
+			"filters":                      []string{"Playlists"},
+			"order":                        nil,
+			"textFilter":                   "",
+			"features":                     []string{"LIKED_SONGS", "YOUR_EPISODES_V2", "PRERELEASES", "EVENTS"},
+			"limit":                        playlistPage,
+			"offset":                       offset,
+			"flatten":                      true,
+			"expandedFolders":              []any{},
+			"folderUri":                    nil,
 			"includeFoldersWhenFlattening": false,
 		})
 		if err != nil {
@@ -415,6 +416,10 @@ func firstImageURL(raw any) string {
 }
 
 func graphqlPost(client *http.Client, accessToken, operationName, hash string, variables map[string]any) (map[string]any, error) {
+	return graphqlPostContext(context.Background(), client, accessToken, operationName, hash, variables)
+}
+
+func graphqlPostContext(ctx context.Context, client *http.Client, accessToken, operationName, hash string, variables map[string]any) (map[string]any, error) {
 	if variables == nil {
 		variables = map[string]any{}
 	}
@@ -435,7 +440,7 @@ func graphqlPost(client *http.Client, accessToken, operationName, hash string, v
 
 	var lastErr error
 	for attempt := 0; attempt < maxGQLRetries; attempt++ {
-		req, err := http.NewRequest(http.MethodPost, pathfinderQueryURL, bytes.NewReader(body))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, pathfinderQueryURL, bytes.NewReader(body))
 		if err != nil {
 			return nil, err
 		}
@@ -459,12 +464,18 @@ func graphqlPost(client *http.Client, accessToken, operationName, hash string, v
 
 		if resp.StatusCode == http.StatusTooManyRequests {
 			wait := retryAfterDuration(resp.Header.Get("Retry-After"), attempt)
-			lastErr = fmt.Errorf("Spotify is busy — try again in a moment")
-			time.Sleep(wait)
+			lastErr = fmt.Errorf("Spotify is busy â€” try again in a moment")
+			timer := time.NewTimer(wait)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
 			continue
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
-			return nil, fmt.Errorf("Spotify session expired — link again")
+			return nil, fmt.Errorf("Spotify session expired â€” link again")
 		}
 		if resp.StatusCode == http.StatusPreconditionFailed {
 			return nil, fmt.Errorf("Spotify library query needs an update")
@@ -495,7 +506,7 @@ func graphqlPost(client *http.Client, accessToken, operationName, hash string, v
 	if lastErr != nil {
 		return nil, lastErr
 	}
-	return nil, fmt.Errorf("Spotify is busy — try again in a moment")
+	return nil, fmt.Errorf("Spotify is busy â€” try again in a moment")
 }
 
 func restGet(client *http.Client, accessToken, endpoint string) ([]byte, error) {
@@ -522,7 +533,7 @@ func restGet(client *http.Client, accessToken, endpoint string) ([]byte, error) 
 		}
 		if resp.StatusCode == http.StatusTooManyRequests {
 			wait := retryAfterDuration(resp.Header.Get("Retry-After"), attempt)
-			lastErr = fmt.Errorf("Spotify is busy — try again in a moment")
+			lastErr = fmt.Errorf("Spotify is busy â€” try again in a moment")
 			time.Sleep(wait)
 			continue
 		}
@@ -534,7 +545,7 @@ func restGet(client *http.Client, accessToken, endpoint string) ([]byte, error) 
 	if lastErr != nil {
 		return nil, lastErr
 	}
-	return nil, fmt.Errorf("Spotify is busy — try again in a moment")
+	return nil, fmt.Errorf("Spotify is busy â€” try again in a moment")
 }
 
 func retryAfterDuration(header string, attempt int) time.Duration {

@@ -1,9 +1,11 @@
 package spotify
 
 import (
+	"context"
 	"errors"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"wisewave-runtime/internal/external/spotify"
@@ -38,7 +40,7 @@ type SpotifyImportResult struct {
 	Total    int            `json:"total"`
 }
 
-type trackSearcher func(query string) ([]models.Track, error)
+type trackSearcher func(ctx context.Context, query string) ([]models.Track, error)
 
 func WireSpotifySearch(a *SpotifyAccount, search trackSearcher) {
 	if a == nil {
@@ -66,116 +68,96 @@ func (a *SpotifyAccount) Import(sourceID string) (SpotifyImportResult, error) {
 		a.mu.Unlock()
 		return SpotifyImportResult{}, errors.New("An import is already running")
 	}
-	spDc := a.spDc
-	spKey := a.spKey
-	search := a.search
-	library := a.library
-	a.importing = true
-	a.importErr = ""
-	a.importSource = sourceID
-	a.importDone = 0
-	a.importTotal = 0
-	a.importMatched = 0
-	a.importStage = "fetching"
+	if a.spDc == "" || a.search == nil {
+		a.mu.Unlock()
+		return SpotifyImportResult{}, errors.New("spotify is not linked or search is unavailable")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	epoch, spDc, spKey, search, library := a.epoch, a.spDc, a.spKey, a.search, a.library
+	a.importCancel, a.importing = cancel, true
+	a.importErr, a.importSource, a.importStage = "", sourceID, "fetching"
+	a.importDone, a.importTotal, a.importMatched = 0, 0, 0
 	a.mu.Unlock()
 	a.emitImport()
 
-	defer func() {
+	update := func(change func()) bool {
 		a.mu.Lock()
-		a.importing = false
+		if a.epoch != epoch {
+			a.mu.Unlock()
+			return false
+		}
+		change()
 		a.mu.Unlock()
 		a.emitImport()
-	}()
-
-	if strings.TrimSpace(spDc) == "" {
-		return a.failImport(errors.New("Spotify is not linked"))
+		return true
 	}
-	if search == nil {
-		return a.failImport(errors.New("Search is unavailable"))
+	accountChanged := errors.New("spotify account changed during import")
+	finish := func(result SpotifyImportResult, err error) (SpotifyImportResult, error) {
+		if !update(func() {
+			a.importing, a.importCancel = false, nil
+			if err != nil {
+				a.importErr, a.importStage = err.Error(), "error"
+			} else {
+				a.importDone, a.importMatched, a.importStage = result.Total, result.Matched, "complete"
+			}
+		}) {
+			return SpotifyImportResult{}, accountChanged
+		}
+		return result, err
 	}
-
+	progress := func(loaded, total int) {
+		update(func() { a.importTotal, a.importDone = total, loaded })
+	}
 	liked := sourceID == "liked"
-	title := "Playlist"
-	cover := ""
-	var (
-		sourceTracks []spotify.SourceTrack
-		err          error
-	)
+	title, cover := "Playlist", ""
+	var sourceTracks []spotify.SourceTrack
+	var err error
 	if liked {
 		title = "Liked Songs"
-		sourceTracks, err = spotify.FetchLikedTracks(spDc, spKey, func(loaded, total int) {
-			a.mu.Lock()
-			a.importTotal = total
-			a.importDone = loaded
-			a.mu.Unlock()
-			a.emitImport()
-		})
+		sourceTracks, err = spotify.FetchLikedTracks(ctx, spDc, spKey, progress)
 	} else {
 		if library != nil {
 			for _, playlist := range library.Playlists {
 				if playlist.ID == sourceID {
-					title = playlist.Name
-					cover = playlist.ImageURL
+					title, cover = playlist.Name, playlist.ImageURL
 					break
 				}
 			}
 		}
-		sourceTracks, err = spotify.FetchPlaylistTracks(spDc, spKey, sourceID, func(loaded, total int) {
-			a.mu.Lock()
-			a.importTotal = total
-			a.importDone = loaded
-			a.mu.Unlock()
-			a.emitImport()
-		})
+		sourceTracks, err = spotify.FetchPlaylistTracks(ctx, spDc, spKey, sourceID, progress)
 	}
 	if err != nil {
-		return a.failImport(err)
+		return finish(SpotifyImportResult{}, err)
 	}
-
-	a.mu.Lock()
-	a.importTotal = len(sourceTracks)
-	a.importDone = 0
-	a.importMatched = 0
-	a.importStage = "matching"
-	a.mu.Unlock()
-	a.emitImport()
-
-	matched := matchSourceTracks(sourceTracks, search, func(done, total, hits int) {
-		a.mu.Lock()
-		a.importDone = max(a.importDone, done)
-		a.importTotal = total
-		a.importMatched = max(a.importMatched, hits)
-		a.mu.Unlock()
-		a.emitImport()
+	if !update(func() {
+		a.importTotal, a.importDone, a.importMatched, a.importStage = len(sourceTracks), 0, 0, "matching"
+	}) {
+		return SpotifyImportResult{}, accountChanged
+	}
+	matched, err := matchSourceTracks(ctx, sourceTracks, search, func(done, total, hits int) {
+		update(func() {
+			a.importDone, a.importTotal = max(a.importDone, done), total
+			a.importMatched = max(a.importMatched, hits)
+		})
 	})
-
-	result := SpotifyImportResult{
-		SourceID: sourceID,
-		Title:    title,
-		CoverURL: cover,
-		Liked:    liked,
-		Tracks:   matched,
-		Matched:  len(matched),
-		Failed:   len(sourceTracks) - len(matched),
-		Total:    len(sourceTracks),
+	if err != nil {
+		return finish(SpotifyImportResult{}, err)
 	}
-	a.mu.Lock()
-	a.importErr = ""
-	a.importDone = len(sourceTracks)
-	a.importMatched = len(matched)
-	a.importStage = "complete"
-	a.mu.Unlock()
-	a.emitImport()
-	return result, nil
+	result := SpotifyImportResult{
+		SourceID: sourceID, Title: title, CoverURL: cover, Liked: liked,
+		Tracks: matched, Matched: len(matched), Failed: len(sourceTracks) - len(matched), Total: len(sourceTracks),
+	}
+	return finish(result, nil)
 }
 
-func (a *SpotifyAccount) failImport(err error) (SpotifyImportResult, error) {
-	a.mu.Lock()
-	a.importErr = err.Error()
-	a.importStage = "error"
-	a.mu.Unlock()
-	a.emitImport()
-	return SpotifyImportResult{}, err
+func (a *SpotifyAccount) clearImportLocked() {
+	if a.importCancel != nil {
+		a.importCancel()
+	}
+	a.importCancel, a.importing = nil, false
+	a.importErr, a.importSource, a.importStage = "", "", ""
+	a.importDone, a.importTotal, a.importMatched = 0, 0, 0
 }
 
 func (a *SpotifyAccount) emitImport() {
@@ -202,10 +184,12 @@ func (a *SpotifyAccount) importStatusLocked() SpotifyImportStatus {
 	}
 }
 
-func matchSourceTracks(source []spotify.SourceTrack, search trackSearcher, onProgress func(done, total, matched int)) []models.Track {
+func matchSourceTracks(ctx context.Context, source []spotify.SourceTrack, search trackSearcher, onProgress func(done, total, matched int)) ([]models.Track, error) {
 	if len(source) == 0 {
-		return nil
+		return nil, nil
 	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	type slot struct {
 		index int
 		track models.Track
@@ -219,6 +203,7 @@ func matchSourceTracks(source []spotify.SourceTrack, search trackSearcher, onPro
 	close(jobs)
 
 	var mu sync.Mutex
+	var searchErr error
 	done := 0
 	hits := 0
 	workers := spotifyImportWorkers
@@ -231,9 +216,19 @@ func matchSourceTracks(source []spotify.SourceTrack, search trackSearcher, onPro
 		go func() {
 			defer wg.Done()
 			for index := range jobs {
-				item := source[index]
-				track, ok := matchOneTrack(item, search)
+				if ctx.Err() != nil {
+					return
+				}
+				track, ok, err := matchOneTrack(ctx, source[index], search)
 				mu.Lock()
+				if err != nil {
+					if searchErr == nil {
+						searchErr = err
+						cancel()
+					}
+					mu.Unlock()
+					return
+				}
 				out[index] = slot{index: index, track: track, ok: ok}
 				done++
 				if ok {
@@ -248,6 +243,12 @@ func matchSourceTracks(source []spotify.SourceTrack, search trackSearcher, onPro
 		}()
 	}
 	wg.Wait()
+	if searchErr != nil {
+		return nil, searchErr
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	matched := make([]models.Track, 0, len(source))
 	for _, item := range out {
@@ -255,21 +256,34 @@ func matchSourceTracks(source []spotify.SourceTrack, search trackSearcher, onPro
 			matched = append(matched, item.track)
 		}
 	}
-	return matched
+	return matched, nil
 }
 
-func matchOneTrack(item spotify.SourceTrack, search trackSearcher) (models.Track, bool) {
+func matchOneTrack(ctx context.Context, item spotify.SourceTrack, search trackSearcher) (models.Track, bool, error) {
 	query := spotify.BuildSearchQuery(item)
 	if query == "" {
-		return models.Track{}, false
+		return models.Track{}, false, nil
 	}
-	candidates, err := search(query)
-	if err != nil || len(candidates) == 0 {
-		return models.Track{}, false
+	candidates, err := search(ctx, query)
+	if err != nil {
+		timer := time.NewTimer(250 * time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return models.Track{}, false, ctx.Err()
+		case <-timer.C:
+			candidates, err = search(ctx, query)
+		}
+		if err != nil {
+			return models.Track{}, false, errors.New("couldn't search for your spotify songs. try again")
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return models.Track{}, false, err
 	}
 	best := spotify.FindRecordingMatch(item.Title, item.Artist, "", item.DurationMs, candidates)
 	if best == nil {
-		return models.Track{}, false
+		return models.Track{}, false, nil
 	}
-	return *best, true
+	return *best, true, nil
 }

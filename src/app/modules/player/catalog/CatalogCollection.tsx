@@ -24,6 +24,7 @@ export function CatalogCollection({ kind, id, onBack, onPlay, onArtist, current 
   const [retry, setRetry] = useState(0);
   const [query, setQuery] = useState("");
   const searchLabel = `Search ${searchContext || kind}`;
+  const mixArtwork = searchContext === "mix";
   const suppliedData = localData || initialData;
   useEffect(() => setQuery(""), [id]);
   useEffect(() => {
@@ -53,11 +54,11 @@ export function CatalogCollection({ kind, id, onBack, onPlay, onArtist, current 
   </div>;
   return <div className={`album-page catalog-collection catalog-collection-${kind}`}>
     <header className="album-hero" onContextMenu={onCollectionMenu}>
-      {collection.artwork_url && <div className="album-hero-background" aria-hidden="true"><Cover src={collection.artwork_url} size={512} /></div>}
+      {collection.artwork_url && <div className="album-hero-background" aria-hidden="true"><Cover src={collection.artwork_url} size={512} viewportOnly={mixArtwork} /></div>}
       <button className="artist-back" type="button" aria-label={`Back from ${kind}`} onClick={onBack}><ArrowLeft size={20} /></button>
       {localData && searchContext !== "mix" && !collection.artwork_url
         ? <PlaylistArtworkPlaceholder className="album-cover" />
-        : <Cover className="album-cover" src={collection.artwork_url} size={224} />}
+        : <Cover className="album-cover" src={collection.artwork_url} size={224} viewportOnly={mixArtwork} />}
       <div className="album-heading"><span className="detail-type">{category || (kind === "album" ? "Album" : "Playlist")}</span><h1>{collection.title}</h1>
         <div className="album-byline">
           {("artist" in collection || collection.author) && <div className="album-artist">{"artist" in collection ? tracks[0] ? <ArtistLinks track={{ ...tracks[0], artist: collection.artist || tracks[0].artist }} onOpen={onArtist} /> : collection.artist : collection.author}</div>}
@@ -75,7 +76,7 @@ export function CatalogCollection({ kind, id, onBack, onPlay, onArtist, current 
       <div className="album-columns"><span>#</span><span>Title</span><span className="album-duration-heading"><Clock3 size={16} aria-label="Duration" /></span></div>
       {loadError ? <><PlayerAlert message={loadError} onDismiss={() => {}} />{onRetry && <button type="button" className="artist-secondary" onClick={onRetry}>try again</button>}</> : loading ? <p className="feed-message loading-state" role="status"><Classic />finding your next favorites...</p> : visibleTracks.length ? visibleTracks.map((track, index) => <div className="catalog-song" key={track.id} onContextMenu={(event) => openSongMenu(event, { ...track, album_id: track.album_id || (kind === "album" ? id : "") }, onCollectionMenu ? { kind: "playlist", id } : undefined)} onClick={(event) => { if (event.target instanceof Element && event.target.closest("button, .artist-links")) return; play(track); }}>
         <span className="catalog-song-number">{index + 1}</span>
-        <button className="catalog-song-cover" type="button" aria-label={`Play ${track.title}`} onClick={() => play(track)}><Artwork src={kind === "album" ? collection.artwork_url || track.album_art_url : track.album_art_url} size={48} lazy /><PlayingSpectrum active={current?.id === track.id} playing={playing} size={28} /><span><Play size={16} fill="currentColor" /></span></button>
+        <button className="catalog-song-cover" type="button" aria-label={`Play ${track.title}`} onClick={() => play(track)}><Artwork src={kind === "album" ? collection.artwork_url || track.album_art_url : track.album_art_url} size={48} lazy viewportOnly={mixArtwork} /><PlayingSpectrum active={current?.id === track.id} playing={playing} size={28} /><span><Play size={16} fill="currentColor" /></span></button>
         <div className="catalog-song-info"><button className="song-menu-title" type="button" onContextMenu={(event) => openSongMenu(event, { ...track, album_id: track.album_id || (kind === "album" ? id : "") }, onCollectionMenu ? { kind: "playlist", id } : undefined)} onClick={() => play(track)}><MarqueeText>{track.title}</MarqueeText></button><MarqueeText><ArtistLinks track={track} onOpen={onArtist} /></MarqueeText></div>
         <span className="catalog-song-duration"><ExplicitBadge explicit={track.is_explicit} /><span>{trackDurationLabel(track)}</span></span>
       </div>) : <p className="feed-message">{query.trim() ? "no songs match your search" : `no songs in this ${kind} yet`}</p>}

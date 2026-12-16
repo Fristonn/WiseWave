@@ -35,7 +35,7 @@ func (c *recordCache) path(key string) string {
 }
 
 func validCachedRecord(record *Record) bool {
-	if record == nil || record.Refining || strings.TrimSpace(record.TrackName) == "" || strings.TrimSpace(record.ArtistName) == "" || strings.TrimSpace(record.Source) == "" {
+	if record == nil || record.Refining || hasCollapsedLyricTiming(record.Lines) || strings.TrimSpace(record.TrackName) == "" || strings.TrimSpace(record.ArtistName) == "" || strings.TrimSpace(record.Source) == "" {
 		return false
 	}
 	return record.Instrumental || strings.TrimSpace(record.PlainLyrics) != "" || strings.TrimSpace(record.SyncedLyrics) != "" || len(record.Lines) > 0

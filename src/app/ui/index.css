@@ -12711,6 +12711,10 @@ button:disabled:has(.classic) .classic {
   outline-offset: 2px;
 }
 
+:root[data-surface="main"][data-performance-background="true"] .app-content {
+  content-visibility: hidden;
+}
+
 :root[data-performance-background="true"] *,
 :root[data-performance-background="true"] *::before,
 :root[data-performance-background="true"] *::after {

@@ -52,7 +52,7 @@ export function watchAccountCards() {
     events.spotifyAccountChanged.on(spotifyCard.accountChanged),
     events.spotifyLibrarySyncChanged.on(spotifyCard.syncChanged),
     events.youtubeAccountChanged.on(youtubeCard.accountChanged),
-    events.youtubeLibrarySyncChanged.on(youtubeCard.syncChanged),
+    events.youtubeLibrarySyncChanged.on(youtubeCard.refresh),
   ];
   spotifyCard.refresh();
   youtubeCard.refresh();

@@ -44,20 +44,49 @@ func (e *Engine) SearchWithRanker(ctx context.Context, query string, ranker Rank
 		e.mu.Unlock()
 		return ranker.Tracks(query, tracks), nil
 	}
-	if f, ok := e.pending[key]; ok {
+	if e.retrieve == nil {
 		e.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-f.done:
-			return ranker.Tracks(query, f.tracks), f.err
-		}
+		return nil, errors.New("search: retrieval unavailable")
 	}
-	f := &flight{done: make(chan struct{})}
-	e.pending[key] = f
+	f := e.pending[key]
+	if f == nil {
+		shared, cancel := context.WithCancel(context.WithoutCancel(ctx))
+		f = &flight{done: make(chan struct{}), cancel: cancel}
+		e.pending[key] = f
+		go e.fetch(shared, key, query, f)
+	}
+	f.waiters++
 	e.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		e.mu.Lock()
+		f.waiters--
+		if f.waiters == 0 && e.pending[key] == f {
+			delete(e.pending, key)
+			f.cancel()
+		}
+		e.mu.Unlock()
+		return nil, ctx.Err()
+	case <-f.done:
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if f.err != nil {
+			return nil, f.err
+		}
+		return ranker.Tracks(query, f.tracks), nil
+	}
+}
+
+func (e *Engine) fetch(ctx context.Context, key, query string, f *flight) {
+	defer f.cancel()
 	tracks, err := e.retrieve(ctx, query)
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	defer close(f.done)
+	if e.pending[key] != f {
+		return
+	}
 	f.tracks, f.err = append([]models.Track{}, tracks...), err
 	if err == nil {
 		if len(e.cache) >= 128 {
@@ -73,10 +102,4 @@ func (e *Engine) SearchWithRanker(ctx context.Context, query string, ranker Rank
 		e.cache[key] = entry{f.tracks, time.Now().Add(5 * time.Minute)}
 	}
 	delete(e.pending, key)
-	close(f.done)
-	e.mu.Unlock()
-	if err != nil {
-		return nil, err
-	}
-	return ranker.Tracks(query, tracks), nil
 }

@@ -12,6 +12,23 @@ import (
 	"wisewave-runtime/internal/innertube"
 )
 
+var youtubePresenceID = regexp.MustCompile(`^[A-Za-z0-9_-]{11}$`)
+var spotifyPresenceID = regexp.MustCompile(`^[A-Za-z0-9]{22}$`)
+var gaanaPresenceSlug = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+func presenceSongURL(id string) string {
+	if youtubePresenceID.MatchString(id) {
+		return "https://music.youtube.com/watch?v=" + id
+	}
+	if track, ok := strings.CutPrefix(id, "spotify:"); ok && spotifyPresenceID.MatchString(track) {
+		return "https://open.spotify.com/track/" + track
+	}
+	if slug, ok := strings.CutPrefix(id, "gaana:"); ok && gaanaPresenceSlug.MatchString(slug) {
+		return "https://gaana.com/song/" + slug
+	}
+	return ""
+}
+
 var multiArtistPattern = regexp.MustCompile(`(?i)(?:,|\s+&\s+|\s+(?:feat\.?|ft\.?|featuring)\s+)`)
 
 func isSingleArtist(artist string) bool {
@@ -125,12 +142,10 @@ func (d *Discord) Update(state DiscordState) {
 		d.session = discord.New(id)
 	}
 
-	songURL := ""
-	if state.TrackID != "" {
-		songURL = fmt.Sprintf("https://music.youtube.com/watch?v=%s", state.TrackID)
-	}
+	songURL := presenceSongURL(state.TrackID)
+	youtube := youtubePresenceID.MatchString(state.TrackID)
 	artistURL := ""
-	if isSingleArtist(state.Artist) {
+	if youtube && isSingleArtist(state.Artist) {
 		if state.ArtistID != "" {
 			if strings.HasPrefix(state.ArtistID, "UC") || strings.HasPrefix(state.ArtistID, "FE") {
 				artistURL = fmt.Sprintf("https://music.youtube.com/channel/%s", state.ArtistID)
@@ -143,7 +158,7 @@ func (d *Discord) Update(state DiscordState) {
 	}
 
 	albumURL := ""
-	if state.Album != "" && innertube.ValidCatalogID(state.AlbumID, false) {
+	if youtube && state.Album != "" && innertube.ValidCatalogID(state.AlbumID, false) {
 		albumURL = innertube.BrowseURL(state.AlbumID)
 	}
 

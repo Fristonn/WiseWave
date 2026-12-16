@@ -1,6 +1,7 @@
 package spotify
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
@@ -20,34 +21,34 @@ type SourceTrack struct {
 	DurationMs  int    `json:"duration_ms"`
 }
 
-func FetchLikedTracks(spDc, spKey string, onPage func(loaded, total int)) ([]SourceTrack, error) {
-	token, err := FetchTokenFromCookie(spDc, spKey)
+func FetchLikedTracks(ctx context.Context, spDc, spKey string, onPage func(loaded, total int)) ([]SourceTrack, error) {
+	token, err := fetchTokenFromCookie(ctx, spDc, spKey)
 	if err != nil {
 		return nil, err
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
-	return fetchAllLikedTracks(client, strings.TrimSpace(token.AccessToken), onPage)
+	return fetchAllLikedTracks(ctx, client, strings.TrimSpace(token.AccessToken), onPage)
 }
 
-func FetchPlaylistTracks(spDc, spKey, playlistID string, onPage func(loaded, total int)) ([]SourceTrack, error) {
+func FetchPlaylistTracks(ctx context.Context, spDc, spKey, playlistID string, onPage func(loaded, total int)) ([]SourceTrack, error) {
 	playlistID = strings.TrimSpace(playlistID)
 	if playlistID == "" {
 		return nil, fmt.Errorf("playlist is missing")
 	}
-	token, err := FetchTokenFromCookie(spDc, spKey)
+	token, err := fetchTokenFromCookie(ctx, spDc, spKey)
 	if err != nil {
 		return nil, err
 	}
 	client := &http.Client{Timeout: 30 * time.Second}
-	return fetchAllPlaylistTracks(client, strings.TrimSpace(token.AccessToken), playlistID, onPage)
+	return fetchAllPlaylistTracks(ctx, client, strings.TrimSpace(token.AccessToken), playlistID, onPage)
 }
 
-func fetchAllLikedTracks(client *http.Client, accessToken string, onPage func(loaded, total int)) ([]SourceTrack, error) {
+func fetchAllLikedTracks(ctx context.Context, client *http.Client, accessToken string, onPage func(loaded, total int)) ([]SourceTrack, error) {
 	out := make([]SourceTrack, 0, 128)
 	total := 0
 	for page := 0; page < maxTrackPages; page++ {
 		offset := page * trackPageSize
-		raw, err := graphqlPost(client, accessToken, "fetchLibraryTracks", hashFetchLibraryTracks, map[string]any{
+		raw, err := graphqlPostContext(ctx, client, accessToken, "fetchLibraryTracks", hashFetchLibraryTracks, map[string]any{
 			"offset": offset,
 			"limit":  trackPageSize,
 		})
@@ -84,7 +85,7 @@ func fetchAllLikedTracks(client *http.Client, accessToken string, onPage func(lo
 	return out, nil
 }
 
-func fetchAllPlaylistTracks(client *http.Client, accessToken, playlistID string, onPage func(loaded, total int)) ([]SourceTrack, error) {
+func fetchAllPlaylistTracks(ctx context.Context, client *http.Client, accessToken, playlistID string, onPage func(loaded, total int)) ([]SourceTrack, error) {
 	out := make([]SourceTrack, 0, 128)
 	total := 0
 	varsBase := map[string]any{
@@ -102,7 +103,7 @@ func fetchAllPlaylistTracks(client *http.Client, accessToken, playlistID string,
 		var raw map[string]any
 		var err error
 		for _, hash := range hashFetchPlaylist {
-			raw, err = graphqlPost(client, accessToken, "fetchPlaylist", hash, vars)
+			raw, err = graphqlPostContext(ctx, client, accessToken, "fetchPlaylist", hash, vars)
 			if err == nil {
 				break
 			}

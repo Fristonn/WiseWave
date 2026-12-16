@@ -179,6 +179,7 @@ export function useMusic(liked: Track[], saved: Track[]) {
   const [trackLoading, setTrackLoading] = useState(false);
   const trackLoadFailed = useRef(false);
   const [buffering, setBuffering] = useState(false);
+  const [lyricsClockHeld, setLyricsClockHeld] = useState(false);
   const bufferStall = useRef<{ position: number; since: number } | null>(null);
   const [position, setPosition] = useState(0);
   const positionRef = useRef(position);
@@ -271,7 +272,13 @@ export function useMusic(liked: Track[], saved: Track[]) {
       radioBuffer.current = [];
       setRadioPreview([]);
     }
-    radioSeen.current.set(item.id, item);
+    const seen = radioSeen.current;
+    seen.delete(item.id);
+    seen.set(item.id, item);
+    if (seen.size > 500) {
+      const oldest = seen.keys().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
     const playList = (options?.collection || options?.continueCollection) && list.length ? list : [item];
     const index = Math.max(0, playList.findIndex((entry) => entry.id === item.id));
     if (!options?.fromHistory) radioSequence.current = options?.radio === true;
@@ -416,6 +423,7 @@ export function useMusic(liked: Track[], saved: Track[]) {
     trackLoadFailed.current = false;
     bufferStall.current = null;
     setBuffering(false);
+    setLyricsClockHeld(false);
     if (restoredTrack.current === track) {
       restoredTrack.current = null;
       return;
@@ -467,7 +475,7 @@ export function useMusic(liked: Track[], saved: Track[]) {
   const lyrics = lyricsCredit?.lines || emptyLyrics;
   const plainLyrics = lyricsCredit?.plain_lyrics || "";
   const lyricsLoading = Boolean(lyricsTrackID && lyricsResult?.key !== lyricsKey);
-  const lyricsPlaying = Boolean(playing && !trackLoading && !buffering && !seekPending.current &&
+  const lyricsPlaying = Boolean(playing && !trackLoading && !lyricsClockHeld && !seekPending.current &&
     playbackState?.track_id === lyricsTrackID && playbackState?.playing);
 
   useEffect(() => {
@@ -478,7 +486,7 @@ export function useMusic(liked: Track[], saved: Track[]) {
     const read = (attempt: number) => {
       void Music.lyrics(lyricsTitle, lyricsArtist, lyricsAlbum, lyricsDuration, lyricsTrackID).then((record) => {
         if (!active) return;
-        const content = record ? JSON.stringify({ ...record, refining: false }) : "";
+        const content = record ? JSON.stringify(record) : "";
         if (attempt === 0 || (record && content !== lastLyrics)) {
           lastLyrics = content;
           setLyricsResult({ key: lyricsKey, record });
@@ -708,6 +716,8 @@ export function useMusic(liked: Track[], saved: Track[]) {
     const version = ++seekVersionRef.current;
     const trackVersion = playbackVersion.current;
     seekPending.current = true;
+    bufferStall.current = null;
+    setLyricsClockHeld(false);
     listening.interrupt();
     setSeekVersion(version);
     setPosition(seconds);
@@ -832,9 +842,12 @@ export function useMusic(liked: Track[], saved: Track[]) {
       pending = true;
       void Playback.state().then((state) => {
         if (!active || playbackControlPending.current || controlVersion !== playbackControlVersion.current || playbackVersion.current !== playVersion || seekPending.current || version !== seekVersionRef.current || state.track_id !== track.id) return;
+        let holdLyrics = false;
         if (playing && state.playing && state.buffering && !state.error) {
           const stalled = bufferStall.current;
-          if (!stalled || Math.abs(state.position - stalled.position) > 0.01) {
+          const stillStalled = stalled !== null && Math.abs(state.position - stalled.position) <= 0.01;
+          holdLyrics = stillStalled;
+          if (!stillStalled) {
             bufferStall.current = { position: state.position, since: performance.now() };
             setBuffering(false);
           } else if (performance.now() - stalled.since >= 500) {
@@ -845,6 +858,7 @@ export function useMusic(liked: Track[], saved: Track[]) {
           setBuffering(false);
         }
         startTransition(() => {
+          setLyricsClockHeld(holdLyrics);
           if (state.duration > 0) setDuration(state.duration);
           setPosition(state.position);
           setPlaybackState((previous) => {

@@ -45,7 +45,7 @@ export function PlaylistMenuProvider({ children, playlists, onPlay, onQueue, onE
   playlists: Playlist[];
   onPlay: (playlist: Playlist) => void;
   onQueue: (playlist: Playlist) => void;
-  onEdit: (id: string, name: string, description: string, cover?: string) => void;
+  onEdit: (id: string, name: string, description: string, cover?: string) => boolean;
   onDelete: (playlist: Playlist) => void;
 }) {
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | null>(null);
@@ -107,7 +107,7 @@ export function PlaylistMenuProvider({ children, playlists, onPlay, onQueue, onE
 
   return <Context.Provider value={open}>
     {children}
-    {editPlaylist && <PlaylistDialog playlist={editPlaylist} onClose={() => setEditing(null)} onCreate={(name, description, cover) => { onEdit(editPlaylist.id, name, description, cover); setEditing(null); }} />}
+    {editPlaylist && <PlaylistDialog playlist={editPlaylist} onClose={() => setEditing(null)} onCreate={(name, description, cover) => onEdit(editPlaylist.id, name, description, cover)} />}
     {deletePlaylist && <DeleteConfirmation title="Delete this playlist?" description={<>This will delete <strong>{deletePlaylist.name}</strong> from your library.</>} onCancel={() => setDeleting(null)} onConfirm={() => { onDelete(deletePlaylist); setDeleting(null); }} />}
     {menu && playlist && createPortal(<div ref={root} className="song-menu" onContextMenu={(event) => event.preventDefault()}>
       <div className="song-menu-list dropdown-surface player-scroll" role="menu" aria-label={`Actions for ${playlist.name}`}>

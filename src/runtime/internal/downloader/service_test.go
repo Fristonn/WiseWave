@@ -1,8 +1,11 @@
 package downloader
 
 import (
+	"bytes"
 	"crypto/sha1"
 	"fmt"
+	"github.com/tphakala/go-aac/pcm"
+	"github.com/tphakala/go-m4a/aacm4a"
 	"io"
 	"net/http"
 	"os"
@@ -13,7 +16,6 @@ import (
 
 	"wisewave-runtime/internal/cache"
 	"wisewave-runtime/internal/innertube"
-	"wisewave-runtime/internal/lyrics"
 	"wisewave-runtime/internal/storage"
 )
 
@@ -83,13 +85,29 @@ func TestDownloadRetriesRejectedStreamURL(t *testing.T) {
 func TestStandaloneDownloadsRoundTripProviderIDs(t *testing.T) {
 	root := t.TempDir()
 	catalog := storage.NewCatalog(root, "http://127.0.0.1")
-	service := NewService(catalog, root, nil, nil, nil, nil, &lyrics.Service{}, cache.NewStreamCache())
+	service := NewService(catalog, root, nil, nil, nil, nil, nil, cache.NewStreamCache())
+	sample := filepath.Join(t.TempDir(), "sample.m4a")
+	fixture, err := os.Create(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = aacm4a.EncodeInterleaved(fixture, pcm.Config{SampleRate: 48000, BitDepth: 16, Channels: 1}, make([]byte, 4096*2))
+	if closeErr := fixture.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	audio, err := os.ReadFile(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
 	service.SetStreamResolver(func(string, string, string) (string, error) { return "fixture", nil })
 	service.SetStreamOpener(func(string) (*http.Response, error) {
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{"Content-Type": {"audio/mp4"}},
-			Body:       io.NopCloser(strings.NewReader(strings.Repeat("a", 1024))),
+			Body:       io.NopCloser(bytes.NewReader(audio)),
 		}, nil
 	})
 

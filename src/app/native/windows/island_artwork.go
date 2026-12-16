@@ -266,7 +266,14 @@ func (island *IslandWindow) loadArtwork() {
 			}
 			island.artCancel = nil
 			if err != nil {
-				island.artFailures = min(5, island.artFailures+1)
+				island.artFailures++
+				if island.artFailures >= 5 || errors.Is(err, errInvalidIslandArtwork) {
+					island.artInvalid = true
+					island.artRetryAt = time.Time{}
+					island.clearArtworkAccent()
+					window.Invalidate()
+					return
+				}
 				delay := min(30*time.Second, 2*time.Second<<uint(island.artFailures-1))
 				island.artRetryAt = time.Now().Add(delay)
 				island.clearArtworkAccent()
@@ -322,6 +329,8 @@ func (island *IslandWindow) scheduleArtworkRetry() {
 	})
 }
 
+var errInvalidIslandArtwork = errors.New("unusable island artwork")
+
 func fetchIslandArtwork(ctx context.Context, source string) (image.Image, error) {
 	client := &http.Client{Timeout: 6 * time.Second, CheckRedirect: func(request *http.Request, via []*http.Request) error {
 		if len(via) >= 3 || !islandArtworkURL(request.URL.String()) {
@@ -339,6 +348,9 @@ func fetchIslandArtwork(ctx context.Context, source string) (image.Image, error)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != http.StatusOK {
+		if response.StatusCode < 500 && response.StatusCode != http.StatusRequestTimeout && response.StatusCode != http.StatusTooManyRequests {
+			return nil, errInvalidIslandArtwork
+		}
 		return nil, errors.New("artwork response failed")
 	}
 	data, err := io.ReadAll(io.LimitReader(response.Body, 3<<20))
@@ -346,10 +358,14 @@ func fetchIslandArtwork(ctx context.Context, source string) (image.Image, error)
 		return nil, err
 	}
 	if len(data) == 3<<20 {
-		return nil, errors.New("artwork exceeds size limit")
+		return nil, errInvalidIslandArtwork
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return decodeIslandArtwork(data)
+	decoded, err := decodeIslandArtwork(data)
+	if err != nil {
+		return nil, errInvalidIslandArtwork
+	}
+	return decoded, nil
 }

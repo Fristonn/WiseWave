@@ -1,6 +1,7 @@
 package lyrics
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -39,9 +40,9 @@ type lrcRedSearchResponse struct {
 	Hits []lrcRedHit `json:"hits"`
 }
 
-func (l *LrcRedProvider) Fetch(meta TrackMeta) (*LyricsDocument, error) {
+func (l *LrcRedProvider) Fetch(ctx context.Context, meta TrackMeta) (*LyricsDocument, error) {
 	if meta.ISRC != "" {
-		doc, err := l.fetchByISRC(meta.ISRC, meta)
+		doc, err := l.fetchByISRC(ctx, meta.ISRC, meta)
 		if err == nil && doc != nil && len(doc.Lines) > 0 {
 			return doc, nil
 		}
@@ -57,7 +58,7 @@ func (l *LrcRedProvider) Fetch(meta TrackMeta) (*LyricsDocument, error) {
 	}
 
 	searchURL := fmt.Sprintf("https://lrc.red/search.json?q=%s", url.QueryEscape(query))
-	req, err := http.NewRequest("GET", searchURL, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", searchURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +92,7 @@ func (l *LrcRedProvider) Fetch(meta TrackMeta) (*LyricsDocument, error) {
 		if hit.ISRC == "" {
 			continue
 		}
-		doc, err := l.fetchByISRC(hit.ISRC, TrackMeta{
+		doc, err := l.fetchByISRC(ctx, hit.ISRC, TrackMeta{
 			Title:           hit.Title,
 			Artist:          hit.Artist,
 			DurationSeconds: int(hit.Duration),
@@ -105,11 +106,11 @@ func (l *LrcRedProvider) Fetch(meta TrackMeta) (*LyricsDocument, error) {
 	return nil, fmt.Errorf("no matching lrc.red lyrics found")
 }
 
-func (l *LrcRedProvider) fetchByISRC(isrc string, meta TrackMeta) (*LyricsDocument, error) {
+func (l *LrcRedProvider) fetchByISRC(ctx context.Context, isrc string, meta TrackMeta) (*LyricsDocument, error) {
 	cleanISRC := strings.ToUpper(strings.ReplaceAll(strings.TrimSpace(isrc), "-", ""))
 
 	ttmlURL := fmt.Sprintf("https://lrc.red/s/%s.ttml", cleanISRC)
-	ttmlReq, err := http.NewRequest("GET", ttmlURL, nil)
+	ttmlReq, err := http.NewRequestWithContext(ctx, "GET", ttmlURL, nil)
 	if err == nil {
 		ttmlReq.Header.Set("User-Agent", "WiseWave/1.0 (https://wisewave.me)")
 		resp, err := l.httpClient.Do(ttmlReq)
@@ -136,7 +137,7 @@ func (l *LrcRedProvider) fetchByISRC(isrc string, meta TrackMeta) (*LyricsDocume
 	}
 
 	lrcURL := fmt.Sprintf("https://lrc.red/s/%s.lrc", cleanISRC)
-	lrcReq, err := http.NewRequest("GET", lrcURL, nil)
+	lrcReq, err := http.NewRequestWithContext(ctx, "GET", lrcURL, nil)
 	if err != nil {
 		return nil, err
 	}

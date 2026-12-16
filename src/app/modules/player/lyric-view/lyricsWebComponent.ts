@@ -4479,6 +4479,7 @@ class LyricsRuntime extends ReactiveElement {
         wordWipe.settled = wordWipe.animations.every(
           (effect) => effect.playState === "idle",
         );
+        if (wordWipe.settled) wordWipe.animations = [];
       };
     }
     if (!wipe.animations.length) wordWipe.settled = true;

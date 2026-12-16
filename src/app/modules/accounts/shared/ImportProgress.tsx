@@ -26,7 +26,7 @@ export function AccountImportNotifications() {
       const reading = provider === "spotify" && stage === "fetching";
       const progress = provider === "youtube" ? null : !reading && task.total > 0 ? Math.min(task.done, task.total) / (task.total + 1) : null;
       const label = stage === "complete" ? "adding to your library" : provider === "youtube" ? `${task.done} tracks loaded` : reading ? `${task.done} tracks loaded` : task.total > 0 ? `${task.done} / ${task.total} processed, ${task.matched} matched` : `${task.done} tracks loaded`;
-      show({ key: task.key, text: `importing from ${name(provider)}`, progress, progressLabel: label, accent: accent(provider), duration: 4500, onDismiss: () => { task.dismissed = true; } });
+      show({ key: task.key, text: `importing from ${name(provider)}`, progress, progressId: task, progressLabel: label, accent: accent(provider), duration: 4500, onDismiss: () => { task.dismissed = true; } });
     };
     const start = (provider: Provider, source: string) => {
       const task: Task = { key: `account-import:${provider}`, source, done: 0, total: 0, matched: 0, dismissed: false, finished: false };

@@ -1,8 +1,40 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Music2, User } from "lucide-react";
 
-const loadedUrls = new Set<string>();
-const failedUrls = new Set<string>();
-const failedSources = new Set<string>();
+const failedUrls = new Map<string, number>();
+const failedSources = new Map<string, number>();
+const FAILURE_TTL = 30_000;
+const MAX_QUEUED = 64;
+const PRELOAD_TIMEOUT = 10_000;
+
+function keyFor(url: string, wide: boolean) {
+  return wide ? "wide:" + url : url;
+}
+
+function failureExpiry(cache: Map<string, number>, key: string) {
+  const expiry = cache.get(key) ?? 0;
+  return expiry > Date.now() ? expiry : 0;
+}
+
+function recordFailure(cache: Map<string, number>, key: string) {
+  cache.delete(key);
+  if (cache.size >= 1000) cache.delete(cache.keys().next().value!);
+  cache.set(key, Date.now() + FAILURE_TTL);
+}
+
+export function resetArtworkFailures() {
+  failedUrls.clear();
+  failedSources.clear();
+}
+
+export function artworkRetryAt(src: string, wide = false) {
+  return Math.max(failureExpiry(failedSources, keyFor(src, wide)), failureExpiry(failedUrls, keyFor(artworkURL(src), wide)));
+}
+
+function acceptsWide(src: string) {
+  try { return isYtimg(new URL(src).hostname); } catch { return false; }
+}
+
 type LoadedArtwork = { url: string; width: number; height: number; requestedSize: number };
 const loadedSources = new Map<string, LoadedArtwork[]>();
 const MAX_ATTEMPTS = 2;
@@ -19,41 +51,40 @@ export function rememberLoadedArtwork(src: string, url: string, width: number, h
 }
 
 export function loadedArtworkSource(src: string, size?: number): string {
-  return loadedVariant(artworkURL(src, 1) || src, size);
+  return loadedVariant(artworkURL(src, 1) || src, size, acceptsWide(src));
 }
 
-function loadedVariant(key: string, size?: number): string {
-  const variants = loadedSources.get(key);
+function loadedVariant(key: string, size?: number, wide = false): string {
+  const variants = loadedSources.get(key)?.filter((v) => isAcceptableCover(v.width, v.height, wide, size));
   if (!variants?.length) return "";
   return (size ? variants.find((item) => Math.min(item.width, item.height) >= size) || variants.at(-1) : variants.at(-1))?.url || "";
 }
 
-export function preferredArtworkURL(src: string, size: number): string {
+export function preferredArtworkURL(src: string, size: number, wide = acceptsWide(src)): string {
   const requested = artworkURL(src, size);
   const variants = loadedSources.get(artworkURL(src, 1) || src) || [];
-  const cached = variants.find((item) => item.url === requested || (Math.min(item.width, item.height) >= size && Math.min(item.width, item.height) <= size * 1.5));
+  const cached = variants.find((item) => isAcceptableCover(item.width, item.height, wide, size) && (item.url === requested || (Math.min(item.width, item.height) >= size && Math.min(item.width, item.height) <= size * 1.5)));
   if (cached) return cached.url;
   return requested;
 }
 
 function markLoaded(url: string, src: string, width: number, height: number, requestedSize: number) {
-  failedUrls.delete(url);
-  failedSources.delete(src);
-  if (loadedUrls.size >= 1000) loadedUrls.delete(loadedUrls.keys().next().value!);
-  loadedUrls.add(url);
+  for (const wide of [true, false]) {
+    if (!isAcceptableCover(width, height, wide, requestedSize)) continue;
+    failedUrls.delete(keyFor(url, wide));
+    failedSources.delete(keyFor(src, wide));
+  }
   rememberLoadedArtwork(src, url, width, height, requestedSize);
 }
 
-function markFailed(url: string, src?: string) {
-  loadedUrls.delete(url);
-  if (failedUrls.size >= 1000) failedUrls.delete(failedUrls.keys().next().value!);
-  failedUrls.add(url);
-  if (src && loadedArtworkSource(src)) return;
-  if (src) {
-    if (failedSources.size >= 1000) failedSources.delete(failedSources.keys().next().value!);
-    failedSources.add(src);
-  }
-  window.dispatchEvent(new CustomEvent("wisewave-artwork-failed", { detail: { url, src } }));
+function markFailed(url: string, src: string, wide: boolean) {
+  recordFailure(failedUrls, keyFor(url, wide));
+  const key = artworkURL(src, 1) || src;
+  const variants = loadedSources.get(key);
+  if (variants) loadedSources.set(key, variants.filter((item) => item.url !== url || !isAcceptableCover(item.width, item.height, wide)));
+  if (loadedVariant(key, undefined, wide)) return;
+  recordFailure(failedSources, keyFor(src, wide));
+  if (!wide) window.dispatchEvent(new CustomEvent("wisewave-artwork-failed", { detail: { url, src } }));
 }
 
 function isYtimg(hostname: string) {
@@ -106,7 +137,7 @@ export function artworkURL(src: string, size = 512) {
 }
 
 export function hasArtworkURL(src?: string): boolean {
-  if (!src || (failedSources.has(src) && !loadedArtworkSource(src))) return false;
+  if (!src || (artworkRetryAt(src) && !loadedArtworkSource(src))) return false;
   try {
     const host = new URL(src).hostname;
     if (isYtimg(host)) return false;
@@ -114,8 +145,7 @@ export function hasArtworkURL(src?: string): boolean {
     return false;
   }
   const url = artworkURL(src);
-  if (!url || failedUrls.has(url)) return false;
-  return true;
+  return Boolean(url);
 }
 
 const preloadQueue: Array<{ url: string; src: string; size: number }> = [];
@@ -124,18 +154,19 @@ let preloading = 0;
 
 const artworkObservers = new Map<string, { observer: IntersectionObserver; targets: Map<Element, () => void> }>();
 
-function observeArtwork(element: Element, rootMargin: string, onVisible: () => void) {
-  let group = artworkObservers.get(rootMargin);
+function observeArtwork(element: Element, rootMargin: string, onVisible: () => void, scrollMargin = "300px 400px") {
+  const key = `${rootMargin}|${scrollMargin}`;
+  let group = artworkObservers.get(key);
   if (!group) {
     const targets = new Map<Element, () => void>();
-    const options = { rootMargin, scrollMargin: "300px 400px" };
+    const options = { rootMargin, scrollMargin };
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         if (entry.isIntersecting) targets.get(entry.target)?.();
       }
     }, options);
     group = { observer, targets };
-    artworkObservers.set(rootMargin, group);
+    artworkObservers.set(key, group);
   }
   const { observer, targets } = group;
   const stop = () => {
@@ -144,7 +175,7 @@ function observeArtwork(element: Element, rootMargin: string, onVisible: () => v
     observer.unobserve(element);
     if (targets.size === 0) {
       observer.disconnect();
-      artworkObservers.delete(rootMargin);
+      artworkObservers.delete(key);
     }
   };
   const reveal = () => { stop(); onVisible(); };
@@ -154,7 +185,9 @@ function observeArtwork(element: Element, rootMargin: string, onVisible: () => v
 }
 
 function preloadArtwork(url: string, src: string, size: number) {
-  if (!url || loadedUrls.has(url) || failedUrls.has(url) || pendingUrls.has(url)) return;
+  const wide = acceptsWide(src);
+  if (!url || pendingUrls.has(url) || failureExpiry(failedUrls, keyFor(url, wide)) || loadedArtworkSource(src, size) === url) return;
+  if (preloadQueue.length >= MAX_QUEUED) pendingUrls.delete(preloadQueue.shift()!.url);
   pendingUrls.add(url);
   preloadQueue.push({ url, src, size });
   warmArtwork();
@@ -171,7 +204,15 @@ function warmArtwork() {
     preloading++;
     image.referrerPolicy = "no-referrer";
     image.fetchPriority = "low";
+    let settled = false;
+    const timeout = window.setTimeout(() => finish(false), PRELOAD_TIMEOUT);
     const finish = (loaded: boolean) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      image.onload = null;
+      image.onerror = null;
+      if (!loaded) image.removeAttribute("src");
       let allowWide = false;
       try { allowWide = isYtimg(new URL(item.url).hostname); } catch {}
       if (loaded && isAcceptableCover(image.naturalWidth, image.naturalHeight, allowWide, item.size)) markLoaded(item.url, item.src, image.naturalWidth, image.naturalHeight, item.size);
@@ -185,29 +226,27 @@ function warmArtwork() {
   }
 }
 
-export function Artwork({ src, size, className = "", lazy = false, rootMargin = "1200px 800px", onFail, placeholder, allowNonSquare = false }: { src: string; size: number; className?: string; lazy?: boolean; rootMargin?: string; onFail?: () => void; placeholder?: "music" | "user" | ReactNode; allowNonSquare?: boolean }) {
+export function Artwork({ src, size, className = "", lazy = false, viewportOnly = false, rootMargin = "1200px 800px", onFail, placeholder, allowNonSquare = false }: { src: string; size: number; className?: string; lazy?: boolean; viewportOnly?: boolean; rootMargin?: string; onFail?: () => void; placeholder?: "music" | "user" | ReactNode; allowNonSquare?: boolean }) {
+  const deferred = lazy || viewportOnly;
   const density = Math.min(2, Math.max(1, window.devicePixelRatio * (Number.parseFloat(document.documentElement.style.zoom) || 1)));
   const requestedSize = Math.ceil(size * density);
-  const url = useMemo(() => preferredArtworkURL(src, requestedSize), [src, requestedSize]);
+  const allowWide = useMemo(() => allowNonSquare || acceptsWide(src), [src, allowNonSquare]);
+  const url = useMemo(() => preferredArtworkURL(src, requestedSize, allowWide), [src, requestedSize, allowWide]);
   const sourceKey = useMemo(() => artworkURL(src, 1) || src, [src]);
-  const cached = loadedVariant(sourceKey, requestedSize);
-  const allowWide = useMemo(() => {
-    if (allowNonSquare) return true;
-    try { return Boolean(src && isYtimg(new URL(src).hostname)); } catch { return false; }
-  }, [src, allowNonSquare]);
+  const cached = loadedVariant(sourceKey, requestedSize, allowWide);
+  const identity = keyFor(url, allowWide);
   const ref = useRef<HTMLSpanElement>(null);
   const visibleSource = useRef(src);
   const retryTimer = useRef<number | null>(null);
-  const [visible, setVisible] = useState(!lazy || loadedUrls.has(url));
+  const [visible, setVisible] = useState(!deferred || (!viewportOnly && cached === url));
   const [retry, setRetry] = useState({ url, attempt: 0 });
   const attempt = retry.url === url ? retry.attempt : 0;
-  const [loadedUrl, setLoadedUrl] = useState(() => loadedUrls.has(url) ? url : "");
-  const [displayedImage, setDisplayedImage] = useState(() => ({ src, url: loadedUrls.has(url) ? url : "" }));
-  const [failedUrl, setFailedUrl] = useState("");
-  const isLoaded = Boolean(url && (cached === url || loadedUrls.has(url) || loadedUrl === url));
-  const isFailed = Boolean(!url || (!isLoaded && (failedUrls.has(url) || (!cached && failedSources.has(src)) || failedUrl === url)));
-  const previousImage = displayedImage.src === src ? displayedImage.url : "";
-  const preview = previousImage && (previousImage !== url || isFailed) ? previousImage : cached && ((cached !== url && !isLoaded) || isFailed) ? cached : "";
+  const [, refresh] = useState(0);
+  const canLoad = !viewportOnly || (visible && visibleSource.current === src);
+  const isLoaded = Boolean(url && cached === url);
+  const failedUntil = Math.max(failureExpiry(failedUrls, identity), cached ? 0 : failureExpiry(failedSources, keyFor(src, allowWide)));
+  const isFailed = !url || (!isLoaded && failedUntil > 0);
+  const preview = cached !== url ? cached : "";
   const loading = Boolean(url && !isLoaded && !isFailed && !preview);
   const imageSrc = attempt > 0 && url ? `${url}${url.includes("?") ? "&" : "?"}retry=${attempt}` : url;
 
@@ -217,35 +256,50 @@ export function Artwork({ src, size, className = "", lazy = false, rootMargin = 
       retryTimer.current = null;
     }
     setRetry({ url, attempt: 0 });
-    setLoadedUrl(loadedUrls.has(url) ? url : "");
-    setFailedUrl("");
     const sameSource = visibleSource.current === src;
     visibleSource.current = src;
-    setVisible((previous) => !lazy || Boolean(url && loadedUrls.has(url)) || (sameSource && previous));
-  }, [url, src, lazy]);
+    setVisible((previous) => !deferred || (!viewportOnly && Boolean(url && cached === url)) || (sameSource && previous));
+  }, [url, src, deferred, viewportOnly, allowWide]);
 
   useEffect(() => {
-    if (isFailed && !cached) onFail?.();
-  }, [cached, isFailed, onFail]);
+    if (!url || !isFailed) return;
+    const retryNow = () => {
+      failedUrls.delete(identity);
+      failedSources.delete(keyFor(src, allowWide));
+      setRetry({ url, attempt: 0 });
+    };
+    const timeout = window.setTimeout(() => setRetry({ url, attempt: 0 }), Math.max(1, failedUntil - Date.now() + 1));
+    window.addEventListener("online", retryNow);
+    return () => {
+      window.clearTimeout(timeout);
+      window.removeEventListener("online", retryNow);
+    };
+  }, [url, src, allowWide, identity, isFailed, failedUntil]);
 
   useEffect(() => {
-    if (!lazy || visible || !ref.current) return;
-    return observeArtwork(ref.current, rootMargin, () => setVisible(true));
-  }, [lazy, visible, rootMargin]);
+    if (canLoad && isFailed && !cached) onFail?.();
+  }, [cached, canLoad, isFailed, onFail]);
+
+  useEffect(() => {
+    if (isFailed || !deferred || visible || !ref.current) return;
+    return viewportOnly
+      ? observeArtwork(ref.current, "120px", () => setVisible(true), "0px")
+      : observeArtwork(ref.current, rootMargin, () => setVisible(true));
+  }, [deferred, rootMargin, src, viewportOnly, visible, isFailed]);
 
   useEffect(() => () => {
     if (retryTimer.current !== null) window.clearTimeout(retryTimer.current);
   }, []);
 
   if ((!url || isFailed) && !cached) {
-    const fallback = placeholder === "music" || placeholder === "user" ? undefined : placeholder;
-    return <span className={`artwork ${className}`} data-loading={fallback ? undefined : true} aria-hidden="true">{fallback}</span>;
+    const fallback = placeholder === "user" ? <User size="50%" /> : placeholder === "music" ? <Music2 size="50%" /> : placeholder;
+    return <span className={`artwork ${className}`} aria-busy={false} aria-hidden="true">{fallback}</span>;
   }
 
   return <span ref={ref} className={`artwork ${className}`} data-loading={loading || undefined} aria-busy={loading}>
-    {preview && <img className="artwork-preview loaded" src={preview} alt="" referrerPolicy="no-referrer" decoding="sync" />}
-    {!isFailed && (visible || isLoaded) && <img
-      key={`${url}:${attempt}`}
+    {canLoad && preview && <img className="artwork-preview loaded" src={preview} alt="" referrerPolicy="no-referrer" decoding="sync" />}
+    {canLoad && !isFailed && (visible || isLoaded) && <img
+      key={`${identity}:${attempt}`}
       src={imageSrc}
       alt=""
       referrerPolicy="no-referrer"
@@ -255,27 +309,21 @@ export function Artwork({ src, size, className = "", lazy = false, rootMargin = 
         const image = event.currentTarget;
         if (isAcceptableCover(image.naturalWidth, image.naturalHeight, allowWide, requestedSize)) {
           markLoaded(url, src, image.naturalWidth, image.naturalHeight, requestedSize);
-          setLoadedUrl(url);
-          setDisplayedImage({ src, url });
-          setFailedUrl("");
+          refresh((v) => v + 1);
           return;
         }
-        markFailed(url, src);
-        setFailedUrl(url);
-        setLoadedUrl("");
+        markFailed(url, src, allowWide);
+        refresh((v) => v + 1);
       }}
       onError={() => {
         if (attempt + 1 >= MAX_ATTEMPTS) {
-          markFailed(url, src);
-          setFailedUrl(url);
-          setLoadedUrl("");
+          markFailed(url, src, allowWide);
+          refresh((v) => v + 1);
           return;
         }
         if (retryTimer.current !== null) window.clearTimeout(retryTimer.current);
         retryTimer.current = window.setTimeout(() => {
           retryTimer.current = null;
-          setLoadedUrl("");
-          setFailedUrl("");
           setRetry({ url, attempt: attempt + 1 });
         }, 450 * (attempt + 1));
       }}

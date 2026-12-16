@@ -1,6 +1,7 @@
-const MAX_INTERPOLATION_MS = 500;
+const MAX_INTERPOLATION_MS = 375;
 const CORRECTION_DURATION_MS = 180;
-const MAX_SMOOTH_DRIFT_MS = 1500;
+const MAX_SMOOTH_DRIFT_MS = 250;
+const MAX_CORRECTION_MS = 80;
 const MAX_UNCONFIRMED_JUMP_MS = 5000;
 
 export interface PlaybackClock {
@@ -16,7 +17,6 @@ export function createPlaybackClock(): PlaybackClock {
   let durationMs = 0;
   let receivedAt = 0;
   let correctionMs = 0;
-  let correctionDurationMs = CORRECTION_DURATION_MS;
   let ready = false;
   let playing = false;
   let trackId: string | undefined;
@@ -27,7 +27,7 @@ export function createPlaybackClock(): PlaybackClock {
 
   const readPosition = (now: number) => {
     const elapsed = ready && playing ? Math.min(MAX_INTERPOLATION_MS, Math.max(0, now - receivedAt)) : 0;
-    const correction = correctionMs * Math.max(0, 1 - elapsed / correctionDurationMs);
+    const correction = correctionMs * Math.max(0, 1 - elapsed / CORRECTION_DURATION_MS);
     return Math.max(0, Math.min(positionMs + elapsed + correction, durationMs));
   };
 
@@ -58,8 +58,9 @@ export function createPlaybackClock(): PlaybackClock {
       playing = nextPlaying;
       durationMs = nextDuration;
       const drift = previousPosition - nextPosition;
-      correctionMs = samePlayback && wasPlaying && playing && Math.abs(drift) <= MAX_SMOOTH_DRIFT_MS ? drift : 0;
-      correctionDurationMs = Math.max(CORRECTION_DURATION_MS, correctionMs * 2);
+      correctionMs = samePlayback && wasPlaying && playing && Math.abs(drift) <= MAX_SMOOTH_DRIFT_MS
+        ? Math.max(-MAX_CORRECTION_MS, Math.min(MAX_CORRECTION_MS, drift))
+        : 0;
       trackId = nextTrackId;
       lastSeekVersion = seekVersion;
       positionMs = ready ? nextPosition : 0;

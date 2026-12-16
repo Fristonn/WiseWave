@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"log"
@@ -15,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -55,12 +57,13 @@ func (p *Playback) ClearCachedSongs() (CacheClearProgress, error) {
 		return CacheClearProgress{}, errors.New("audio cache unavailable")
 	}
 	c := p.audioCache
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	audioCacheMu.Lock()
+	defer audioCacheMu.Unlock()
 	entries, err := os.ReadDir(c.dir)
 	if err != nil {
 		return CacheClearProgress{}, err
 	}
+	cacheGeneration.Add(1)
 	var names []string
 	for _, entry := range entries {
 		name := entry.Name()
@@ -68,7 +71,7 @@ func (p *Playback) ClearCachedSongs() (CacheClearProgress, error) {
 			names = append(names, name)
 			continue
 		}
-		if (strings.HasPrefix(name, ".audio-") && strings.HasSuffix(name, ".part")) || strings.HasSuffix(name, ".wwchunk") {
+		if cacheTemporary(name) || strings.HasSuffix(name, ".wwchunk") {
 			if !entry.IsDir() {
 				names = append(names, name)
 			}
@@ -121,8 +124,8 @@ func (p *Playback) listCachedSongs(includeDetails bool) ([]CachedSong, error) {
 		return nil, errors.New("audio cache unavailable")
 	}
 	c := p.audioCache
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	audioCacheMu.Lock()
+	defer audioCacheMu.Unlock()
 	entries, err := os.ReadDir(c.dir)
 	if err != nil {
 		return nil, err
@@ -133,23 +136,27 @@ func (p *Playback) listCachedSongs(includeDetails bool) ([]CachedSong, error) {
 		if id == entry.Name() || !videoID.MatchString(id) || entry.IsDir() {
 			continue
 		}
-		info, err := entry.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() <= audioCacheHeader {
+		entryAudio, err := c.openEntry(id, false)
+		if err != nil || entryAudio == nil {
 			continue
 		}
+		_ = entryAudio.file.Close()
 		var song CachedSong
 		if includeDetails {
 			song = c.readDetails(id)
 		}
-		song.ID, song.Size = id, info.Size()
+		song.ID, song.Size = id, entryAudio.size+audioCacheHeader
 		songs = append(songs, song)
 	}
 	sort.Slice(songs, func(i, j int) bool { return songs[i].ID < songs[j].ID })
 	return songs, nil
 }
 
+var audioCacheMu sync.Mutex
+var cacheGeneration atomic.Uint64
+var invalidAudioEntry = errors.New("invalid cached audio")
+
 type audioCache struct {
-	mu    sync.Mutex
 	dir   string
 	limit int64
 }
@@ -170,8 +177,19 @@ func (c *audioCache) get(id string) (*cachedAudio, error) {
 	if !videoID.MatchString(id) {
 		return nil, errors.New("invalid audio cache key")
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	audioCacheMu.Lock()
+	defer audioCacheMu.Unlock()
+	entry, err := c.openEntry(id, true)
+	if err == nil && entry != nil {
+		now := time.Now()
+		if err := os.Chtimes(filepath.Join(c.dir, id+".wwaudio"), now, now); err != nil {
+			log.Printf("update audio cache age for %s: %v", id, err)
+		}
+	}
+	return entry, err
+}
+
+func (c *audioCache) openEntry(id string, verify bool) (*cachedAudio, error) {
 	path := filepath.Join(c.dir, id+".wwaudio")
 	info, err := os.Lstat(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -181,7 +199,7 @@ func (c *audioCache) get(id string) (*cachedAudio, error) {
 		return nil, err
 	}
 	if !info.Mode().IsRegular() || info.Size() <= audioCacheHeader || info.Size() > c.limit {
-		return nil, errors.New("invalid cached audio size")
+		return nil, fmt.Errorf("%w: size", invalidAudioEntry)
 	}
 	file, err := openLocalAudio(path)
 	if err != nil {
@@ -194,25 +212,26 @@ func (c *audioCache) get(id string) (*cachedAudio, error) {
 		}
 	}()
 	var header [audioCacheHeader]byte
-	if _, err := io.ReadFull(file, header[:]); err != nil || string(header[:4]) != "WWA1" {
-		return nil, errors.New("invalid cached audio header")
+	if _, err := io.ReadFull(file, header[:]); err != nil {
+		return nil, err
+	}
+	if string(header[:4]) != "WWA1" {
+		return nil, fmt.Errorf("%w: header", invalidAudioEntry)
 	}
 	bitrate := binary.LittleEndian.Uint32(header[4:8])
 	duration := binary.LittleEndian.Uint64(header[8:16])
 	length := info.Size() - audioCacheHeader
 	if uint64(length) != binary.LittleEndian.Uint64(header[16:24]) || bitrate == 0 || duration == 0 || duration > uint64((24*time.Hour)/time.Millisecond) {
-		return nil, errors.New("invalid cached audio metadata")
+		return nil, fmt.Errorf("%w: metadata", invalidAudioEntry)
 	}
-	digest := sha256.New()
-	if _, err := io.CopyN(digest, file, length); err != nil {
-		return nil, err
-	}
-	if !bytes.Equal(header[24:], digest.Sum(nil)) {
-		return nil, errors.New("cached audio checksum mismatch")
-	}
-	now := time.Now()
-	if err := os.Chtimes(path, now, now); err != nil {
-		log.Printf("update audio cache age for %s: %v", id, err)
+	if verify {
+		digest := sha256.New()
+		if _, err := io.CopyN(digest, file, length); err != nil {
+			return nil, err
+		}
+		if !bytes.Equal(header[24:], digest.Sum(nil)) {
+			return nil, fmt.Errorf("%w: checksum mismatch", invalidAudioEntry)
+		}
 	}
 	keep = true
 	return &cachedAudio{file: file, size: length, bitrate: int(bitrate), duration: time.Duration(duration) * time.Millisecond}, nil
@@ -255,6 +274,9 @@ func (c *audioCache) writeDetails(id string, song CachedSong) {
 	if err != nil || len(data) > cachedSongDetailsLimit {
 		return
 	}
+	if err := reserveCacheSpace(c.dir, id+".wwmeta", int64(len(data)), c.limit, false); err != nil {
+		return
+	}
 	file, err := os.CreateTemp(c.dir, ".audio-*.part")
 	if err != nil {
 		return
@@ -276,15 +298,17 @@ func (c *audioCache) writeDetails(id string, song CachedSong) {
 	}
 }
 
-func (c *audioCache) rememberDetails(id string, song CachedSong) {
+func (c *audioCache) rememberDetails(id string, song CachedSong) int64 {
 	if !videoID.MatchString(id) || strings.TrimSpace(song.Title) == "" {
-		return
+		return 0
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	audioCacheMu.Lock()
+	defer audioCacheMu.Unlock()
 	if info, err := os.Lstat(filepath.Join(c.dir, id+".wwaudio")); err == nil && info.Mode().IsRegular() {
 		c.writeDetails(id, song)
+		return info.Size()
 	}
+	return 0
 }
 
 func (p *Playback) ResolveCachedSong(id string) (*CachedSong, error) {
@@ -292,10 +316,10 @@ func (p *Playback) ResolveCachedSong(id string) (*CachedSong, error) {
 		return nil, nil
 	}
 	c := p.audioCache
-	c.mu.Lock()
+	audioCacheMu.Lock()
 	info, cacheErr := os.Lstat(filepath.Join(c.dir, id+".wwaudio"))
 	existing := c.readDetails(id)
-	c.mu.Unlock()
+	audioCacheMu.Unlock()
 	if cacheErr != nil || !info.Mode().IsRegular() {
 		return nil, nil
 	}
@@ -316,7 +340,10 @@ func (p *Playback) ResolveCachedSong(id string) (*CachedSong, error) {
 				artist = item.Artist
 			}
 			song := CachedSong{ID: id, Title: item.Title, Artist: artist, Artwork: item.Thumbnail}
-			p.audioCache.rememberDetails(id, song)
+			song.Size = c.rememberDetails(id, song)
+			if song.Size == 0 {
+				return nil, nil
+			}
 			return &song, nil
 		}
 	}
@@ -327,8 +354,8 @@ func (c *audioCache) remove(id string) error {
 	if !videoID.MatchString(id) {
 		return errors.New("invalid audio cache key")
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	audioCacheMu.Lock()
+	defer audioCacheMu.Unlock()
 	err := os.Remove(filepath.Join(c.dir, id+".wwaudio"))
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
 		_ = os.Remove(filepath.Join(c.dir, id+".wwmeta"))
@@ -337,65 +364,32 @@ func (c *audioCache) remove(id string) error {
 	return err
 }
 
-func (c *audioCache) put(id string, data []byte, bitrate int, duration time.Duration, song CachedSong) error {
+func (c *audioCache) put(id string, data []byte, bitrate int, duration time.Duration, song CachedSong, generation uint64) error {
 	if !videoID.MatchString(id) {
 		return errors.New("invalid audio cache key")
 	}
-	if len(data) == 0 || int64(len(data))+audioCacheHeader > c.limit || bitrate <= 0 || duration <= 0 {
+	if len(data) == 0 || int64(len(data))+audioCacheHeader > c.limit || bitrate <= 0 || uint64(bitrate) > 1<<32-1 || duration.Milliseconds() <= 0 || duration > 24*time.Hour {
 		return errors.New("invalid audio cache entry")
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	audioCacheMu.Lock()
+	defer audioCacheMu.Unlock()
 	path := filepath.Join(c.dir, id+".wwaudio")
-	if existing, err := openLocalAudio(path); err == nil {
-		var prefix [8]byte
-		_, readErr := io.ReadFull(existing, prefix[:])
-		_ = existing.Close()
-		if readErr == nil && string(prefix[:4]) == "WWA1" && int(binary.LittleEndian.Uint32(prefix[4:])) >= bitrate {
+	if generation != cacheGeneration.Load() {
+		return nil
+	}
+	existing, err := c.openEntry(id, true)
+	if err != nil && !errors.Is(err, invalidAudioEntry) {
+		return err
+	}
+	if existing != nil {
+		_ = existing.file.Close()
+		if existing.bitrate >= bitrate {
 			c.writeDetails(id, song)
 			return nil
 		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	}
+	if err := reserveCacheSpace(c.dir, id+".wwaudio", int64(len(data))+audioCacheHeader, c.limit, true); err != nil {
 		return err
-	}
-	entries, err := os.ReadDir(c.dir)
-	if err != nil {
-		return err
-	}
-	type cacheFile struct {
-		path     string
-		size     int64
-		modified time.Time
-	}
-	files := make([]cacheFile, 0, len(entries))
-	var total int64
-	for _, entry := range entries {
-		name := entry.Name()
-		if name == id+".wwaudio" || entry.IsDir() || !(strings.HasSuffix(name, ".wwchunk") || (strings.HasSuffix(name, ".wwaudio") && videoID.MatchString(strings.TrimSuffix(name, ".wwaudio")))) {
-			continue
-		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		total += info.Size()
-		files = append(files, cacheFile{path: filepath.Join(c.dir, name), size: info.Size(), modified: info.ModTime()})
-	}
-	sort.Slice(files, func(i, j int) bool { return files[i].modified.Before(files[j].modified) })
-	for _, file := range files {
-		if total+int64(len(data))+audioCacheHeader <= c.limit {
-			break
-		}
-		if err := os.Remove(file.path); err != nil {
-			return err
-		}
-		if filepath.Ext(file.path) == ".wwaudio" {
-			_ = os.Remove(strings.TrimSuffix(file.path, ".wwaudio") + ".wwmeta")
-		}
-		total -= file.size
 	}
 	file, err := os.CreateTemp(c.dir, ".audio-*.tmp")
 	if err != nil {
@@ -427,4 +421,75 @@ func (c *audioCache) put(id string, data []byte, bitrate int, duration time.Dura
 	}
 	c.writeDetails(id, song)
 	return nil
+}
+
+func cacheTemporary(name string) bool {
+	return strings.HasPrefix(name, ".audio-") && (strings.HasSuffix(name, ".part") || strings.HasSuffix(name, ".tmp")) || strings.HasPrefix(name, ".range-") && strings.HasSuffix(name, ".tmp")
+}
+
+func reserveCacheSpace(dir, target string, incoming, limit int64, evict bool) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var total int64
+	var candidates []os.FileInfo
+	metadata := make(map[string]int64)
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == target || entry.IsDir() {
+			continue
+		}
+		ext := filepath.Ext(name)
+		id := strings.TrimSuffix(name, ext)
+		temp := cacheTemporary(name)
+		if !temp && ext != ".wwchunk" && !((ext == ".wwaudio" || ext == ".wwmeta") && videoID.MatchString(id)) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() {
+			continue
+		}
+		if temp || ext == ".wwmeta" && id+".wwaudio" != target && !hasCachedFile(dir, id) {
+			if os.Remove(filepath.Join(dir, name)) != nil {
+				total += info.Size()
+			}
+			continue
+		}
+		total += info.Size()
+		if ext == ".wwmeta" {
+			metadata[id] = info.Size()
+			continue
+		}
+		if evict {
+			candidates = append(candidates, info)
+		}
+	}
+	if total+incoming <= limit {
+		return nil
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i].ModTime().Before(candidates[j].ModTime()) })
+	for _, file := range candidates {
+		if os.Remove(filepath.Join(dir, file.Name())) != nil {
+			continue
+		}
+		total -= file.Size()
+		if id, ok := strings.CutSuffix(file.Name(), ".wwaudio"); ok && metadata[id] > 0 {
+			if os.Remove(filepath.Join(dir, id+".wwmeta")) == nil {
+				total -= metadata[id]
+			}
+		}
+		if total+incoming <= limit {
+			return nil
+		}
+	}
+	return errors.New("audio cache is full")
+}
+
+func hasCachedFile(dir, id string) bool {
+	info, err := os.Lstat(filepath.Join(dir, id+".wwaudio"))
+	return err == nil && info.Mode().IsRegular() || err != nil && !errors.Is(err, fs.ErrNotExist)
 }
