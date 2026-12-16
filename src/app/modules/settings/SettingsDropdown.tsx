@@ -99,9 +99,9 @@ export function SettingsDropdown({ label, value, displayValue, options, open, di
       }
     }}>
       {options.map((option) => <li key={option.value} role="presentation">
-        <button type="button" role="option" tabIndex={-1} aria-selected={option.value === value} data-label={option.label} onClick={() => {
+        <button type="button" role="option" tabIndex={-1} aria-selected={option.value === value} data-label={option.label} onClick={(event) => {
+          event.currentTarget.focus({ preventScroll: true });
           onSelect(option.value);
-          close();
         }}>
           <span className="settings-dd-option-copy">
             <span>{option.label}</span>
